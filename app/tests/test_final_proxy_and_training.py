@@ -6,6 +6,7 @@ import pytest
 from scripts.build_adjudicated_training_dataset import build_dataset
 from scripts.build_final_proxy_reference import build_proxy, load_standard
 from scripts.run_adjudicated_baseline import rule_feature_text, run_experiment, structural_feature_text
+from scripts.evaluate_evidence_grounding import evaluate_rows, normalize
 
 
 def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
@@ -172,3 +173,14 @@ def test_weighted_baseline_rejects_test_and_reports_fields():
     assert "STRUCT_HAS_REPRODUCIBILITY" in structural_feature_text(train[0]["paper_text_window"])
     structural = run_experiment(train, validation, max_features=100, use_structural_features=True)
     assert structural["feature_mode"] == "paper_text_plus_structure"
+
+
+def test_grounding_reports_precision_and_non_estimable_recall():
+    rows = [
+        {"paper_id": "p1", "split": "train", "evidence_quote": "evidence fragment"},
+        {"paper_id": "p1", "split": "train", "evidence_quote": "missing fragment"},
+    ]
+    report = evaluate_rows(rows, {"p1": normalize("the evidence fragment is present")}, "proxy")
+    assert report["grounded_records"] == 1
+    assert report["grounding_precision"] == 0.5
+    assert report["evidence_recall"]["status"] == "not_estimable"
