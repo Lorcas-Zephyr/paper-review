@@ -103,3 +103,13 @@ The output is `outputs/experiments/adjudicated_train.jsonl` and
 `adjudicated_validation.jsonl`. Proxy labels have weight `0.7`, AI weak labels
 `0.2`, and future mentor-confirmed labels may use `1.0` without overwriting
 the proxy set.
+
+Run the first structured baseline on the non-test exports:
+
+```powershell
+.venv\Scripts\python.exe app/scripts/run_adjudicated_baseline.py
+```
+
+This trains weighted TF-IDF + LogisticRegression for `dimension`, `decision`,
+and `severity`. Its metrics are proxy/weak-label validation metrics, not
+mentor-gold metrics.

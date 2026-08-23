@@ -5,6 +5,7 @@ import pytest
 
 from scripts.build_adjudicated_training_dataset import build_dataset
 from scripts.build_final_proxy_reference import build_proxy, load_standard
+from scripts.run_adjudicated_baseline import run_experiment
 
 
 def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
@@ -128,3 +129,40 @@ def test_training_export_is_split_safe_and_weighted(tmp_path: Path):
     assert summary["test_rows_included"] == 0
     assert outputs["train"][0]["label_weight"] == 0.7
     assert outputs["validation"][0]["label_weight"] == 0.2
+
+
+def test_weighted_baseline_rejects_test_and_reports_fields():
+    train = [
+        {
+            "paper_id": "p1",
+            "split": "train",
+            "paper_text_window": "实验缺少随机种子和重复次数",
+            "target": {"dimension": "experiment.reproducibility", "decision": "modify", "severity": "major"},
+            "label_source": "model_rules_adjudication",
+            "label_weight": 0.7,
+        },
+        {
+            "paper_id": "p2",
+            "split": "train",
+            "paper_text_window": "章节标题清晰且编号统一",
+            "target": {"dimension": "format.structure", "decision": "accept", "severity": "pass"},
+            "label_source": "ai_weak_supervision",
+            "label_weight": 0.2,
+        },
+    ]
+    validation = [
+        {
+            "paper_id": "p3",
+            "split": "validation",
+            "paper_text_window": "需要补充实验随机种子",
+            "target": {"dimension": "experiment.reproducibility", "decision": "modify", "severity": "major"},
+            "label_source": "ai_weak_supervision",
+            "label_weight": 0.2,
+        }
+    ]
+    report = run_experiment(train, validation, max_features=100)
+    assert report["data_policy"].startswith("paper-level")
+    assert set(report["fields"]) == {"dimension", "decision", "severity"}
+    assert all(value["status"] == "measured" for value in report["fields"].values())
+    with pytest.raises(ValueError, match="test rows are frozen"):
+        run_experiment(train + [{**validation[0], "split": "test"}], validation, max_features=100)
