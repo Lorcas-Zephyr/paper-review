@@ -5,7 +5,7 @@ import pytest
 
 from scripts.build_adjudicated_training_dataset import build_dataset
 from scripts.build_final_proxy_reference import build_proxy, load_standard
-from scripts.run_adjudicated_baseline import run_experiment
+from scripts.run_adjudicated_baseline import rule_feature_text, run_experiment
 
 
 def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
@@ -166,3 +166,6 @@ def test_weighted_baseline_rejects_test_and_reports_fields():
     assert all(value["status"] == "measured" for value in report["fields"].values())
     with pytest.raises(ValueError, match="test rows are frozen"):
         run_experiment(train + [{**validation[0], "split": "test"}], validation, max_features=100)
+    assert "RULE_HAS_REPRODUCIBILITY_DETAIL" in rule_feature_text(train[0]["paper_text_window"])
+    enhanced = run_experiment(train, validation, max_features=100, use_rule_features=True)
+    assert enhanced["feature_mode"] == "paper_text_plus_review_rules"

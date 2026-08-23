@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Sequence
@@ -45,12 +46,44 @@ def target_value(row: Mapping[str, Any], field: str) -> str:
     return str(row.get(field) or "").strip()
 
 
-def text_value(row: Mapping[str, Any]) -> str:
+def rule_feature_text(text: str) -> str:
+    """Append deterministic review-standard tokens to a paper text window."""
+    normalized = re.sub(r"\s+", " ", text or "")
+    tokens: list[str] = []
+    chapter_numbers = re.findall(r"(?m)(?<!\d)([1-6])(?:\s|、|\.)+(?:绪论|引言|实验|系统|模型|结论|总结)", normalized)
+    if chapter_numbers:
+        tokens.append(f"RULE_CHAPTER_COUNT_{len(set(chapter_numbers))}")
+    if re.search(r"摘要|abstract", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_ABSTRACT")
+    if re.search(r"参考文献|references", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_REFERENCES")
+    reference_numbers = re.findall(r"(?:^|\n)\s*\[(\d{1,3})\]", text)
+    if reference_numbers:
+        reference_count = max(int(value) for value in reference_numbers)
+        tokens.append(f"RULE_REFERENCE_BIN_{min(reference_count // 20, 10) * 20}")
+        if reference_count >= 60:
+            tokens.append("RULE_REFERENCE_AT_LEAST_60")
+    if re.search(r"伪代码|算法\s*\d|algorithm\s*\d", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_PSEUDOCODE")
+    if re.search(r"公式|式\s*[（(]?\d|equation", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_FORMULA")
+    if re.search(r"表\s*\d|图\s*\d|table\s*\d|figure\s*\d", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_FIGURE_OR_TABLE")
+    if re.search(r"随机种子|random seed|重复实验|重复次数|standard deviation|标准差", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_REPRODUCIBILITY_DETAIL")
+    if re.search(r"对比|baseline|state[- ]of[- ]the[- ]art|现有方法", normalized, flags=re.IGNORECASE):
+        tokens.append("RULE_HAS_COMPARISON")
+    return " ".join(tokens)
+
+
+def text_value(row: Mapping[str, Any], *, use_rule_features: bool = False) -> str:
     # Use only paper text, not the dimension/issue fields embedded in `input`.
     text = str(row.get("paper_text_window") or "").strip()
     if text:
-        return text
-    return str(row.get("input") or "").strip()
+        base = text
+    else:
+        base = str(row.get("input") or "").strip()
+    return f"{base}\n{rule_feature_text(base)}" if use_rule_features else base
 
 
 def label_counts(rows: Iterable[Mapping[str, Any]], field: str) -> Dict[str, int]:
@@ -63,6 +96,7 @@ def evaluate_field(
     field: str,
     *,
     max_features: int,
+    use_rule_features: bool = False,
 ) -> Dict[str, Any]:
     train_rows = [row for row in train if target_value(row, field)]
     validation_rows = [row for row in validation if target_value(row, field)]
@@ -87,11 +121,11 @@ def evaluate_field(
             ("classifier", LogisticRegression(max_iter=500, class_weight="balanced")),
         ]
     )
-    train_text = [text_value(row) for row in train_rows]
+    train_text = [text_value(row, use_rule_features=use_rule_features) for row in train_rows]
     train_labels = [target_value(row, field) for row in train_rows]
     sample_weights = [float(row.get("label_weight") or 1.0) for row in train_rows]
     model.fit(train_text, train_labels, classifier__sample_weight=sample_weights)
-    validation_text = [text_value(row) for row in validation_rows]
+    validation_text = [text_value(row, use_rule_features=use_rule_features) for row in validation_rows]
     expected = [target_value(row, field) for row in validation_rows]
     predicted = model.predict(validation_text)
     return {
@@ -105,11 +139,18 @@ def evaluate_field(
         "macro_f1": float(f1_score(expected, predicted, labels=labels, average="macro", zero_division=0)),
         "weighted_train_label_sum": float(sum(sample_weights)),
         "features": max_features,
+        "feature_mode": "paper_text_plus_review_rules" if use_rule_features else "paper_text_only",
         "metric_scope": "proxy_and_ai_weak_validation_labels; not mentor_gold",
     }
 
 
-def run_experiment(train: Sequence[Mapping[str, Any]], validation: Sequence[Mapping[str, Any]], *, max_features: int) -> Dict[str, Any]:
+def run_experiment(
+    train: Sequence[Mapping[str, Any]],
+    validation: Sequence[Mapping[str, Any]],
+    *,
+    max_features: int,
+    use_rule_features: bool = False,
+) -> Dict[str, Any]:
     if any(row.get("split") == "test" for row in list(train) + list(validation)):
         raise ValueError("test rows are frozen")
     return {
@@ -118,8 +159,15 @@ def run_experiment(train: Sequence[Mapping[str, Any]], validation: Sequence[Mapp
         "train_records": len(train),
         "validation_records": len(validation),
         "label_sources": dict(Counter(str(row.get("label_source")) for row in train + validation)),
+        "feature_mode": "paper_text_plus_review_rules" if use_rule_features else "paper_text_only",
         "fields": {
-            field: evaluate_field(train, validation, field, max_features=max_features)
+            field: evaluate_field(
+                train,
+                validation,
+                field,
+                max_features=max_features,
+                use_rule_features=use_rule_features,
+            )
             for field in FIELDS
         },
     }
@@ -130,11 +178,17 @@ def main() -> int:
     parser.add_argument("--train", type=Path, default=Path("outputs/experiments/adjudicated_train.jsonl"))
     parser.add_argument("--validation", type=Path, default=Path("outputs/experiments/adjudicated_validation.jsonl"))
     parser.add_argument("--max-features", type=int, default=30000)
+    parser.add_argument("--rule-features", action="store_true", help="append deterministic review-standard tokens")
     parser.add_argument("--output", type=Path, default=Path("outputs/experiments/adjudicated_baseline.json"))
     args = parser.parse_args()
     if args.max_features < 100:
         raise SystemExit("--max-features must be at least 100")
-    report = run_experiment(read_jsonl(args.train), read_jsonl(args.validation), max_features=args.max_features)
+    report = run_experiment(
+        read_jsonl(args.train),
+        read_jsonl(args.validation),
+        max_features=args.max_features,
+        use_rule_features=args.rule_features,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
