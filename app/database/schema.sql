@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS orchestrator_tasks (
     plan JSONB,
     round INTEGER NOT NULL DEFAULT 0,
     consultation_count INTEGER NOT NULL DEFAULT 0,
-    scheduler_backend TEXT NOT NULL DEFAULT 'ai_planner_runtime'
+    scheduler_backend TEXT NOT NULL DEFAULT 'langgraph'
 );
 CREATE INDEX IF NOT EXISTS ix_orchestrator_tasks_status ON orchestrator_tasks (overall_status);
 CREATE INDEX IF NOT EXISTS ix_orchestrator_tasks_updated_at ON orchestrator_tasks (updated_at DESC);
@@ -270,4 +270,3 @@ ALTER TABLE paper_sections ADD COLUMN IF NOT EXISTS section_content TEXT;
 ALTER TABLE review_tasks ALTER COLUMN chunk_id SET DEFAULT 'full_paper';
 ALTER TABLE review_tasks ALTER COLUMN agent_name SET DEFAULT 'unknown';
 ALTER TABLE review_tasks ALTER COLUMN agent_version SET DEFAULT 'v1.0';
-

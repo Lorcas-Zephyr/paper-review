@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paper-review.local/schemas/annotation-record.schema.json",
+  "title": "Paper review annotation record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sample_id",
+    "paper_id",
+    "annotation_mode",
+    "dimension",
+    "issue_type",
+    "decision",
+    "severity",
+    "evidence",
+    "rationale",
+    "suggestion",
+    "annotator_id",
+    "annotation_version",
+    "review_status"
+  ],
+  "properties": {
+    "sample_id": {"type": "string", "minLength": 1, "maxLength": 120},
+    "paper_id": {"type": "string", "minLength": 1, "maxLength": 120},
+    "review_id": {"type": ["string", "null"], "maxLength": 120},
+    "review_alignment": {
+      "type": ["string", "null"],
+      "enum": ["aligned", "unclear", "mismatch", null]
+    },
+    "annotation_mode": {
+      "type": "string",
+      "enum": ["deep", "ai_assisted", "ai_generated", "catalog_only"]
+    },
+    "dimension": {
+      "type": "string",
+      "enum": [
+        "logic.argument",
+        "experiment.validity",
+        "experiment.reproducibility",
+        "citation.authenticity",
+        "citation.relevance",
+        "format.structure",
+        "writing.academic",
+        "overall.quality"
+      ]
+    },
+    "issue_type": {"type": "string", "pattern": "^[a-z][a-z0-9_]{1,79}$"},
+    "decision": {
+      "type": "string",
+      "enum": ["accept", "modify", "reject", "unsure"]
+    },
+    "severity": {"type": "string", "enum": ["critical", "major", "minor", "pass"]},
+    "score": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quote"],
+      "properties": {
+        "section": {"type": ["string", "null"], "maxLength": 200},
+        "page": {"type": ["integer", "null"], "minimum": 1},
+        "quote": {"type": "string", "minLength": 1, "maxLength": 5000},
+        "start": {"type": ["integer", "null"], "minimum": 0},
+        "end": {"type": ["integer", "null"], "minimum": 0},
+        "bbox": {
+          "type": ["array", "null"],
+          "items": {"type": "number"},
+          "minItems": 4,
+          "maxItems": 4
+        }
+      }
+    },
+    "rationale": {"type": ["string", "null"], "maxLength": 5000},
+    "suggestion": {"type": ["string", "null"], "maxLength": 5000},
+    "mentor_comment": {"type": ["string", "null"], "maxLength": 10000},
+    "model_id": {"type": ["string", "null"], "maxLength": 160},
+    "prompt_version": {"type": ["string", "null"], "maxLength": 80},
+    "model_confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "annotator_id": {"type": "string", "pattern": "^(annotator-[0-9]{2}|model-[a-z0-9_-]{1,40})$"},
+    "adjudicator_id": {"type": ["string", "null"], "maxLength": 80},
+    "annotation_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+$"},
+    "review_status": {
+      "type": "string",
+      "enum": ["ai_generated", "independent", "needs_adjudication", "adjudicated", "rejected"]
+    },
+    "adjudication_reason": {"type": ["string", "null"], "maxLength": 5000},
+    "created_at": {"type": ["string", "null"], "format": "date-time"}
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["annotation_mode"],
+        "properties": {"annotation_mode": {"const": "ai_generated"}}
+      },
+      "then": {
+        "required": ["model_id", "prompt_version", "model_confidence"],
+        "properties": {"review_status": {"const": "ai_generated"}}
+      }
+    }
+  ]
+}

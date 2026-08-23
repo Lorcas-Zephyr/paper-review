@@ -1,0 +1,88 @@
+{
+  "standard_id": "review-standard-v1",
+  "source_document": "docs/评阅标准.docx",
+  "source_role": "project_review_policy",
+  "language": "zh-CN",
+  "chapter_structure": {
+    "master_typical_chapters": 5,
+    "master_core_chapters": [3, 4, 5],
+    "doctor_typical_chapters": 6,
+    "doctor_core_chapters": [3, 4, 5, 6],
+    "title_traceability": "chapter_titles_must_explain_thesis_title",
+    "heading_traceability": "second_level_headings_must_explain_parent_chapter"
+  },
+  "abstract_coverage": {
+    "paragraphs": [
+      {"index": 1, "required": ["background", "problem", "topic"]},
+      {"index": 2, "required": ["chapter_3_methods", "models_or_algorithms", "quantitative_results"]},
+      {"index": 3, "required": ["chapter_4_methods", "models_or_algorithms", "quantitative_results"]},
+      {"index": 4, "required": ["last_core_chapter_methods", "results"]},
+      {"index": 5, "required": ["theoretical_contribution", "engineering_significance", "software_hardware_environment", "application_effect"]}
+    ],
+    "dimension": "logic.argument"
+  },
+  "research_status": {
+    "required": ["scientific_problem", "technical_problem", "application_problem", "method_principle_problem_mapping", "method_strengths", "method_limitations", "non_chronological_synthesis"],
+    "dimension": "citation.relevance",
+    "minimum_deep_read_papers": 3,
+    "maximum_deep_read_papers": 5
+  },
+  "reference_count": {
+    "master_minimum": 60,
+    "recent_year_ratio_minimum": 0.70,
+    "dimension": "citation.authenticity"
+  },
+  "chapter_2": {
+    "technology_intro_page_limit": 6,
+    "each_technology_requires_relation_to_later_work": true,
+    "dimension": "format.structure"
+  },
+  "theory_and_method": {
+    "required": ["mathematical_or_formal_model", "symbol_definition", "objective_and_constraints", "stepwise_method", "pseudocode", "pseudocode_explanation", "complexity_or_verification_when_applicable"],
+    "software_engineering_formalisms": ["state_machine", "context_free_grammar", "graph_model", "algorithm_complexity", "formal_verification"],
+    "dimension": "logic.argument"
+  },
+  "architecture_requirements": {
+    "required": ["functional_requirements", "performance_requirements", "components_and_interactions", "component_interfaces", "data_model_and_storage", "constraints", "collaboration_behavior", "reimplementation_ready_blueprint"],
+    "dimensions": ["format.structure", "overall.quality"]
+  },
+  "experiment_requirements": {
+    "required": ["software_environment", "hardware_environment", "objects", "protocol", "steps", "results", "comparison_analysis", "intermediate_results", "figures_and_tables", "problem_facing_conclusion"],
+    "comparison_policy": "same_dataset_same_dimensions_fair_comparison",
+    "recent_baseline_count_minimum": 3,
+    "self_built_dataset_requires_reproduction": true,
+    "dimensions": ["experiment.validity", "experiment.reproducibility"]
+  },
+  "writing_and_format_rules": {
+    "required": ["logical_section_transitions", "short_sentences", "consistent_terms", "consistent_numbering", "body_references_for_figures_tables_formulas", "variable_definitions", "automatic_numbering", "uniform_font_and_line_spacing"],
+    "dimensions": ["writing.academic", "format.structure"]
+  },
+  "dimension_mapping": {
+    "chapter_structure": ["format.structure"],
+    "abstract_coverage": ["logic.argument", "writing.academic"],
+    "research_status": ["citation.relevance", "logic.argument"],
+    "reference_count": ["citation.authenticity", "citation.relevance"],
+    "theory_and_method": ["logic.argument"],
+    "architecture_requirements": ["format.structure", "overall.quality"],
+    "experiment_requirements": ["experiment.validity", "experiment.reproducibility"],
+    "writing_and_format_rules": ["writing.academic", "format.structure"]
+  },
+  "adjudication_policy": {
+    "review_standard_version": "review-standard-v1",
+    "equal_reviewer_values": "copy_consensus",
+    "accept_modify_conflict": "modify",
+    "reject_positive_conflict": "modify",
+    "severity_conflict": "highest_non_pass",
+    "evidence_conflict": "prefer_ai_matching_quote_else_longest_context",
+    "test_split": "frozen_and_excluded",
+    "status": "final_proxy_reference_only",
+    "human_gold_claim_allowed": false
+  },
+  "data_policy": {
+    "split_unit": "paper",
+    "train_allowed": true,
+    "validation_allowed": true,
+    "test_allowed_for": ["final_metrics_only"],
+    "test_forbidden_for": ["training", "rag", "few_shot", "prompt_selection", "threshold_tuning"]
+  }
+}

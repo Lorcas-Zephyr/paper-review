@@ -8,21 +8,22 @@
 
 - **上游**：`website`（`POST /api/v1/audit`）、可选经 `pdf_api` / `pdf_to_md` 得到的正文。
 - **下游**：PostgreSQL；文献/实验/格式/文献四服务（默认 8005–8008）；`audit_reflection`（默认 8009，`reflection_bridge.py` 中 `REFLECTION_API_URL` 可配置）。
-- **本进程默认端口**：7860。
+- **本进程默认端口**：7861。
 
 ## 工作流程（调度器视角）
 
 1. 解析请求体 `PaperSubmission`（`title`、`content`、`config`）。
 2. 在线程池中执行 `PaperProcessor.process_paper_from_content`：去 NUL、清洗、分节写入 `paper_sections`，生成 `paper_id`（UUID）。
-3. 使用 `httpx.AsyncClient(trust_env=False)` 并发调用各 `agent_endpoints`：为每组构造符合协议的 JSON（含 `paper_id`、全文 `content` 或逻辑组一体化 body）。
-4. 将成功返回整理为 `aggregate_results` 中的分组结构；再调用 `run_reflection_evaluation` 将 `audit_groups` 与 `paper_content` POST 至反思服务。
-5. 用 `merge_aggregate_and_reflection` 将反思结果合并进对外报告；更新任务 `overall_status` 与 `aggregated_report`。
+3. `AIPlanner` 使用大模型生成并校验受约束 DAG；无密钥或生成不合法时退回确定性安全 DAG。
+4. 默认 `LangGraphWorkflowRunner` 用 `Send` 动态并发调用各 `agent_endpoints`，在依赖完成后解锁下一批任务；`SharedBlackboard` 与 `EventBus` 把 finding 和咨询响应传给后续 Agent。
+5. 汇合主任务结果后调用 `run_reflection_evaluation`，再用 `merge_aggregate_and_reflection` 写入最终报告及 LangGraph 轨迹。
 
 ## 架构要点
 
 - **逻辑组**：配置中既有 `/audit/paper`，一体化路径为 `/audit/integrated?paper_id=...`，请求体中带 `payload.content` 与库内全文对齐。
 - **分数与等级**：组级展示可用 `audit_level_from_score` 与分数映射；部分 Agent 分数嵌套在 `audit_results` 内，调度器会尝试抽取。
 - **超时**：单 Agent 请求超时较长（如 600s），适配长文与模型推理。
+- **调度后端**：默认 `SCHEDULER_BACKEND=langgraph`；仅在需要兼容旧实现时设置 `ai_planner_runtime`。健康接口和任务报告均返回实际后端。
 
 ## 启动与配置
 

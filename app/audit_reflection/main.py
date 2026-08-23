@@ -79,7 +79,7 @@ class EvaluateRequest(BaseModel):
     """评估请求"""
     paper_id: str = Field(..., description="论文ID")
     force_evaluate: bool = Field(False, description="是否强制评估（即使审计组不全）")
-    enable_dialogue: bool = Field(True, description="是否生成导师对话/导师评语")
+    enable_dialogue: bool = Field(True, description="是否生成针对论文原文的导师综合评语")
     return_report_path: bool = Field(True, description="是否在响应中包含报告文件路径")
 
 class EvaluationResult(BaseModel):
@@ -110,7 +110,7 @@ class InlineEvaluateRequest(BaseModel):
         ...,
         description="与 review_engine 兼容的分组列表，含 group_id、group_name、audit_results",
     )
-    enable_dialogue: bool = Field(True, description="是否生成导师评语（导师对话）")
+    enable_dialogue: bool = Field(True, description="是否整合审计问题并生成针对论文原文的导师评语")
 
 
 # --- 核心功能函数（复用 run.py 中的数据库读取逻辑）---

@@ -20,6 +20,8 @@ export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 export MINERU_MODEL_SOURCE="${MINERU_MODEL_SOURCE:-local}"
 export MINERU_DEVICE_MODE="${MINERU_DEVICE_MODE:-cuda}"
+ORCHESTRATOR_PORT="${ORCHESTRATOR_PORT:-7861}"
+FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 
 if [ -f "$SCRIPT_DIR/.env" ]; then
   set -a
@@ -60,11 +62,11 @@ echo -e "${GREEN}[7/10] audit_reflection 评估 API :8009${NC}"
 (cd "$SCRIPT_DIR/audit_reflection" && python -u main.py) > "$LOG_DIR/logs_reflection_api.log" 2>&1 &
 
 # ---------- 4. 调度器与前端 ----------
-echo -e "${GREEN}[8/10] orchestrator 调度中心 :7860${NC}"
-(cd "$SCRIPT_DIR/orchestrator" && python -u orchestrator.py) > "$LOG_DIR/logs_orchestrator.log" 2>&1 &
+echo -e "${GREEN}[8/10] orchestrator 调度中心 :${ORCHESTRATOR_PORT}${NC}"
+(cd "$SCRIPT_DIR/orchestrator" && python -u -m uvicorn orchestrator:app --host 127.0.0.1 --port "$ORCHESTRATOR_PORT") > "$LOG_DIR/logs_orchestrator.log" 2>&1 &
 
-echo -e "${GREEN}[9/10] website 前端 :3002${NC}"
-(cd "$SCRIPT_DIR/website" && PORT=3002 npm start) > "$LOG_DIR/logs_frontend.log" 2>&1 &
+echo -e "${GREEN}[9/10] website 前端 :${FRONTEND_PORT}${NC}"
+(cd "$SCRIPT_DIR/website" && PORT="$FRONTEND_PORT" npm start) > "$LOG_DIR/logs_frontend.log" 2>&1 &
 
 echo -e "${GREEN}[10/10] 全部已在后台启动${NC}"
 sleep 2
@@ -83,18 +85,18 @@ check_health() {
   fi
 }
 
-check_health "pdf_api" "http://127.0.0.1:5000/health"
+check_health "pdf_api" "http://127.0.0.1:5000/api/health"
 check_health "pdf_to_md" "http://127.0.0.1:8002/health"
 check_health "audit_citation" "http://127.0.0.1:8005/health"
 check_health "audit_experiment" "http://127.0.0.1:8006/health"
 check_health "audit_format" "http://127.0.0.1:8007/health"
 check_health "audit_logic" "http://127.0.0.1:8008/health"
 check_health "audit_reflection" "http://127.0.0.1:8009/health"
-check_health "orchestrator" "http://127.0.0.1:7860/health"
+check_health "orchestrator" "http://127.0.0.1:${ORCHESTRATOR_PORT}/health"
 
 echo -e "${BLUE}====================================================${NC}"
-echo -e "${BLUE}前端:     http://localhost:3002${NC}"
-echo -e "${BLUE}调度器:   http://localhost:7860/docs${NC}"
+echo -e "${BLUE}前端:     http://localhost:${FRONTEND_PORT}${NC}"
+echo -e "${BLUE}调度器:   http://localhost:${ORCHESTRATOR_PORT}/docs${NC}"
 echo -e "${BLUE}反思API:  http://localhost:8009/docs${NC}"
 echo -e "${YELLOW}日志位于 log/ 目录（log/logs_*.log）${NC}"
 echo -e "${YELLOW}停止进程: 在任务管理器中结束对应 Python/Node，或自行 pkill${NC}"

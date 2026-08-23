@@ -435,18 +435,22 @@ class ReflectionOrchestrator:
                 critical_issues, major_issues, minor_issues
             )
 
-            # 步骤4: 生成导师对话（可选）
+            # 步骤4: 整合审计问题，生成针对论文原文的导师评语（可选）
             mentor_dialogue = None
             if self.enable_dialogue:
-                logger.info("步骤4: 生成导师对话")
+                logger.info("步骤4: 生成导师对论文的综合评语")
                 all_issues = critical_issues + major_issues + minor_issues
-                if all_issues:
-                    try:
-                        mentor_dialogue = await self.dialogue_engine.generate_dialogue("软件工程", all_issues)
-                    except Exception as e:
-                        logger.warning(f"导师对话生成失败: {e}")
+                try:
+                    mentor_dialogue = await self.dialogue_engine.generate_dialogue(
+                        "软件工程",
+                        all_issues,
+                        paper_title=paper_title,
+                        paper_content=paper_content,
+                    )
+                except Exception as e:
+                    logger.warning(f"导师评语生成失败: {e}")
             else:
-                logger.info("步骤4: 跳过导师对话生成（未启用）")
+                logger.info("步骤4: 跳过导师评语生成（未启用）")
 
             # 步骤5: 确定是否需要人工复核
             needs_human_review = len(review_marks) > 0

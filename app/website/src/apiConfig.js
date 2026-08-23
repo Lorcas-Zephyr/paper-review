@@ -1,6 +1,6 @@
 /**
  * 开发环境（npm start）统一走 webpack dev server 同源代理，避免：
- * - https://localhost:3000 → http://localhost:7860 混合内容被拦截
+ * - https://localhost:3000 → http://localhost:7861 混合内容被拦截
  * - 不必要的跨域预检
  *
  * 生产构建仍使用绝对地址（或由环境变量覆盖）。
@@ -8,7 +8,7 @@
 const defaults = {
   UPLOAD_API_URL: 'http://localhost:5000/api',
   CONVERT_API_URL: 'http://localhost:8002',
-  ORCHESTRATOR_API_URL: 'http://localhost:7860',
+  ORCHESTRATOR_API_URL: 'http://localhost:7861',
   REFLECTION_API_URL: 'http://localhost:8009',
   CITATION_AGENT_API_URL: 'http://localhost:8005',
   EXPERIMENT_AGENT_API_URL: 'http://localhost:8006',

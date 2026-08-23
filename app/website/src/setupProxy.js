@@ -1,5 +1,5 @@
 /**
- * 开发服务器代理：避免 https://localhost:3000 访问 http://localhost:7860 等被浏览器拦截（混合内容）。
+ * 开发服务器代理：避免 https://localhost:3000 访问 http://localhost:7861 等被浏览器拦截（混合内容）。
  * 使用方式：前端在开发环境下将 API 基址设为 window.location.origin + /proxy/...
  */
 const { createProxyMiddleware } = require('http-proxy-middleware');
@@ -12,7 +12,7 @@ module.exports = function setupProxy(app) {
   app.use(
     '/proxy/orchestrator',
     createProxyMiddleware({
-      target: 'http://127.0.0.1:7860',
+      target: 'http://127.0.0.1:7861',
       changeOrigin: true,
       pathRewrite: strip('/proxy/orchestrator'),
       // 首次请求可能加载 BERT 等，避免 dev server 返回 504
@@ -27,6 +27,8 @@ module.exports = function setupProxy(app) {
       target: 'http://127.0.0.1:5000',
       changeOrigin: true,
       pathRewrite: strip('/proxy/pdf-api'),
+      timeout: 10000,
+      proxyTimeout: 10000,
     })
   );
 

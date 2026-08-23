@@ -62,7 +62,7 @@ const App = () => {
   const [isTestMode, setIsTestMode] = useState(false);
   const [testLoadLoading, setTestLoadLoading] = useState(false);
   const [reportDownloadLoading, setReportDownloadLoading] = useState(false);
-  /** 是否在反思阶段调用 DeepSeek 生成导师评语（关闭可略省耗时与 token） */
+  /** 是否在反思阶段整合审计问题，生成针对论文原文的导师评语 */
   const [enableMentorDialogue, setEnableMentorDialogue] = useState(true);
   /** 是否启用各审计组细则规则；关闭时为基本审阅（格式：布局+限块 LLM；逻辑：命题图速览；实验：仅大模型；文献：引用速览） */
   const [enableAuditRules, setEnableAuditRules] = useState(true);
@@ -1297,7 +1297,7 @@ const App = () => {
                   gap: 8,
                 }}
               >
-                <Tooltip title="开启时反思服务会调用大模型生成「导师评语」；关闭可缩短总耗时并减少一次 API 调用">
+                <Tooltip title="开启后将整合各审计组发现，生成直接评价论文原文并给出修改路径的导师评语">
                   <span style={{ color: '#595959', fontSize: 14 }}>
                     <span style={{ marginRight: 8 }}>生成导师评语</span>
                     <Switch
@@ -1625,7 +1625,7 @@ const App = () => {
                 {hasMentorComments ? (
                   <>
                     <Col xs={24} lg={12}>
-                      <Card size="small" title="导师评语" className="mentor-dialogue-card">
+                      <Card size="small" title="导师对论文的评语" className="mentor-dialogue-card">
                         {reviewResults.reflection.mentor_dialogue.conversation.map((turn, idx) => (
                           <Paragraph key={idx} style={{ whiteSpace: 'pre-wrap', marginBottom: 12 }}>
                             {(turn.role === 'mentor' ? '导师：' : `${turn.role || '导师'}：`)}
@@ -1736,14 +1736,14 @@ const App = () => {
           <ul>
             <li>PDF上传API: http://localhost:5000</li>
             <li>PDF转Markdown API: http://localhost:8002</li>
-            <li>调度器(Orchestrator): http://localhost:7860</li>
+            <li>调度器(Orchestrator): http://localhost:7861</li>
             <li>反思评估独立服务（健康检查）: http://localhost:8009</li>
             <li>四审计 Agent: 文献8005 / 实验8006 / 格式8007 / 逻辑8008</li>
             <li>前端应用: http://localhost:3000（开发环境也可用 https://localhost:3000）</li>
           </ul>
           <h3>开发环境说明</h3>
           <p>
-            使用 <strong>https://localhost:3000</strong> 时，浏览器会拦截页面去请求 <strong>http://localhost:7860</strong>（混合内容）。
+            使用 <strong>https://localhost:3000</strong> 时，浏览器会拦截页面去请求 <strong>http://localhost:7861</strong>（混合内容）。
             本项目在开发模式下通过 <code>src/setupProxy.js</code> 将请求代理到各后端，前端实际访问的是同源路径（如 <code>/proxy/orchestrator</code>），无需改后端 CORS。
           </p>
           <p>

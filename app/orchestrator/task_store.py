@@ -47,7 +47,7 @@ class PostgresTaskStore:
             plan JSONB NULL,
             round INTEGER NOT NULL DEFAULT 0,
             consultation_count INTEGER NOT NULL DEFAULT 0,
-            scheduler_backend TEXT NOT NULL DEFAULT 'ai_planner_runtime'
+            scheduler_backend TEXT NOT NULL DEFAULT 'langgraph'
         );
         """
         try:
@@ -62,7 +62,8 @@ class PostgresTaskStore:
                 "ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS plan JSONB NULL",
                 "ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS round INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS consultation_count INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS scheduler_backend TEXT NOT NULL DEFAULT 'ai_planner_runtime'",
+                "ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS scheduler_backend TEXT NOT NULL DEFAULT 'langgraph'",
+                "ALTER TABLE orchestrator_tasks ALTER COLUMN scheduler_backend SET DEFAULT 'langgraph'",
             ):
                 cur.execute(statement)
             conn.commit()
@@ -111,7 +112,7 @@ class PostgresTaskStore:
                     Json(task.get("plan")) if task.get("plan") is not None else None,
                     int(task.get("round", 0) or 0),
                     int(task.get("consultation_count", 0) or 0),
-                    task.get("scheduler_backend", "ai_planner_runtime"),
+                    task.get("scheduler_backend", "langgraph"),
                 ),
             )
             conn.commit()

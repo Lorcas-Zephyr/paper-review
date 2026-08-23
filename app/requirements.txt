@@ -42,6 +42,7 @@ sentence-transformers>=2.2.0
 scikit-learn>=1.3.0
 numpy>=1.26.4
 networkx>=3.0  # 来自文档5
+langgraph==1.2.11
 
 # ---------- 文档与图像处理 ----------
 # PDF 处理
@@ -58,6 +59,7 @@ reportlab>=4.4.10  # PDF 生成
 
 # ---------- 网络与工具 ----------
 requests>=2.31.0
+json-repair>=0.30.0
 
 # ---------- 测试框架 ----------
 pytest>=9.0.2

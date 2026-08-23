@@ -1,0 +1,130 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.build_adjudicated_training_dataset import build_dataset
+from scripts.build_final_proxy_reference import build_proxy, load_standard
+
+
+def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
+    standard_path = tmp_path / "standard.json"
+    standard_path.write_text(
+        json.dumps(
+            {
+                "standard_id": "review-standard-v1",
+                "adjudication_policy": {"test_split": "frozen_and_excluded"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    standard = load_standard(standard_path)
+    row = {"sample_id": "s1", "paper_id": "p1", "split": "train", "decision": "modify"}
+    proxy = build_proxy([row], standard)
+    assert proxy[0]["review_standard_version"] == "review-standard-v1"
+    assert proxy[0]["proxy_gold_status"] == "final_proxy_reference_only"
+    assert proxy[0]["human_gold_claim_allowed"] is False
+
+    with pytest.raises(ValueError, match="test rows are frozen"):
+        build_proxy([{**row, "sample_id": "s2", "split": "test"}], standard)
+
+
+def test_training_export_is_split_safe_and_weighted(tmp_path: Path):
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in [
+                {"paper_id": "p1", "split": "train"},
+                {"paper_id": "p2", "split": "validation"},
+                {"paper_id": "p3", "split": "test"},
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    proxy = tmp_path / "proxy.jsonl"
+    proxy.write_text(
+        json.dumps(
+            {
+                "sample_id": "proxy-1",
+                "paper_id": "p1",
+                "split": "train",
+                "dimension": "logic.argument",
+                "issue_type": "missing_model",
+                "decision": "modify",
+                "severity": "major",
+                "evidence_quote": "原文",
+                "proxy_gold_status": "final_proxy_reference_only",
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ai = tmp_path / "ai.jsonl"
+    ai.write_text(
+        "\n".join(
+            json.dumps(row, ensure_ascii=False)
+            for row in [
+                {
+                    "sample_id": "ai-1",
+                    "paper_id": "p2",
+                    "split": "validation",
+                    "dimension": "format.structure",
+                    "issue_type": "bad_heading",
+                    "decision": "unsure",
+                    "severity": "minor",
+                    "evidence": {"quote": "标题"},
+                },
+                {
+                    "sample_id": "ai-test",
+                    "paper_id": "p3",
+                    "split": "test",
+                    "dimension": "format.structure",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="test rows are frozen"):
+        build_dataset(
+            manifest=manifest,
+            proxy_path=proxy,
+            ai_path=ai,
+            parse_cache=tmp_path / "missing-cache",
+            standard_id="review-standard-v1",
+            max_chars=100,
+        )
+
+    ai.write_text(
+        json.dumps(
+            {
+                "sample_id": "ai-1",
+                "paper_id": "p2",
+                "split": "validation",
+                "dimension": "format.structure",
+                "issue_type": "bad_heading",
+                "decision": "unsure",
+                "severity": "minor",
+                "evidence": {"quote": "标题"},
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    outputs, summary = build_dataset(
+        manifest=manifest,
+        proxy_path=proxy,
+        ai_path=ai,
+        parse_cache=tmp_path / "missing-cache",
+        standard_id="review-standard-v1",
+        max_chars=100,
+    )
+    assert len(outputs["train"]) == 1
+    assert len(outputs["validation"]) == 1
+    assert summary["test_rows_included"] == 0
+    assert outputs["train"][0]["label_weight"] == 0.7
+    assert outputs["validation"][0]["label_weight"] == 0.2

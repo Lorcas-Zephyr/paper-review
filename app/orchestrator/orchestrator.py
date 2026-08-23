@@ -6,7 +6,6 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Any, Optional
 from enum import Enum
-import random
 import httpx
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,10 +13,17 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 import uvicorn
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"), override=False)
+except ImportError:  # pragma: no cover
+    pass
+
 # 导入PaperProcessor
 from paper_processor import PaperProcessor
 from reflection_bridge import merge_aggregate_and_reflection, run_reflection_evaluation
 from event_bus import EventBus
+from langgraph_workflow import LangGraphWorkflowRunner
 from nanobot_workflow import NanobotWorkflowRunner
 from task_store import PostgresTaskStore
 from paper_dataset import load_manifest
@@ -95,7 +101,7 @@ class TaskStatus(BaseModel):
     plan: Optional[Dict[str, Any]] = None
     round: int = 0
     consultation_count: int = 0
-    scheduler_backend: str = "ai_planner_runtime"
+    scheduler_backend: str = "langgraph"
 
 # ========== 2. Orchestrator 核心调度类 ==========
 class Orchestrator:
@@ -174,7 +180,13 @@ class Orchestrator:
         # from any peer without hard-coding a new subscription for every plan.
         event_subscriptions = {name: {"*"} for name in self.agent_endpoints}
         self.event_bus = EventBus(subscriptions=event_subscriptions)
-        self.nanobot_runner = NanobotWorkflowRunner(
+        backend = os.getenv("SCHEDULER_BACKEND", "langgraph").strip().lower()
+        runner_class = (
+            NanobotWorkflowRunner
+            if backend in {"ai_planner_runtime", "nanobot"}
+            else LangGraphWorkflowRunner
+        )
+        self.workflow_runner = runner_class(
             agent_endpoints=self.agent_endpoints,
             event_bus=self.event_bus,
             call_agent=self.call_single_agent,
@@ -183,6 +195,9 @@ class Orchestrator:
             merge_reflection=merge_aggregate_and_reflection,
             max_retries=1,
         )
+        # Kept as a compatibility alias for integrations that used the old
+        # attribute name; new code should use workflow_runner.
+        self.nanobot_runner = self.workflow_runner
 
         # 4. HTTP 客户端配置
         self.client_timeout = 600.0
@@ -391,10 +406,23 @@ class Orchestrator:
                                 elif "Warning" in levels:
                                     audit_level = "Warning"
 
-                    score_fallback = False
                     if score is None:
-                        score = random.randint(60, 95)
-                        score_fallback = True
+                        error_text = "Agent response did not contain a usable score"
+                        print(f"  [err] {agent_name}: {error_text}")
+                        self.tasks[request_id].progress[f"{agent_name}_chunk_full"] = AuditStatus.FAILED
+                        self._persist_task(request_id)
+                        return {
+                            "agent_name": agent_name,
+                            "group_id": agent_config["group_id"],
+                            "weight": agent_config["weight"],
+                            "paper_id": paper_id,
+                            "status": AuditStatus.FAILED,
+                            "score": None,
+                            "audit_level": "Unknown",
+                            "error": error_text,
+                            "raw_response": result_data,
+                            "response_text": response.text[:2000] if response.text else "",
+                        }
                     if not comment:
                         comment = f"{agent_config['description']}完成全文评审"
                     if isinstance(audit_level, str):
@@ -421,7 +449,7 @@ class Orchestrator:
                         "comment": comment,
                         "suggestion": suggestion or "",
                         "raw_response": result_data,
-                        "score_fallback": score_fallback,
+                        "score_fallback": False,
                     }
                 else:
                     error_text = response.text[:200] if response.text else "无错误信息"
@@ -495,7 +523,7 @@ class Orchestrator:
         self._persist_task(request_id)
 
         try:
-            print(f"\n1. [nanobot] 执行 nanobot 编排流程 (包含paper_id: {paper_id})...")
+            print(f"\n1. [{self.workflow_runner.backend}] 执行工作流编排 (包含paper_id: {paper_id})...")
             self.tasks[request_id].progress["planner"] = AuditStatus.RUNNING
             for agent_name in self.agent_endpoints.keys():
                 agent_task_key = f"{agent_name}_chunk_full"
@@ -504,7 +532,7 @@ class Orchestrator:
                 self.tasks[request_id].progress[agent_task_key] = "PENDING"
             sub_cfg = paper_data.config if isinstance(paper_data.config, dict) else {}
             self._persist_task(request_id)
-            workflow_result = await self.nanobot_runner.run(
+            workflow_result = await self.workflow_runner.run(
                 paper_title=paper_data.title,
                 paper_content=paper_data.content,
                 paper_id=paper_id,
@@ -519,7 +547,7 @@ class Orchestrator:
             self.tasks[request_id].round = int(workflow_result.get("round", 0) or 0)
             self.tasks[request_id].consultation_count = int(workflow_result.get("consultation_count", 0) or 0)
             self.tasks[request_id].scheduler_backend = str(
-                workflow_result.get("scheduler_backend", "ai_planner_runtime")
+                workflow_result.get("scheduler_backend", self.workflow_runner.backend)
             )
             self.tasks[request_id].progress["planner"] = AuditStatus.SUCCESS
             selected_agents = {
@@ -718,7 +746,7 @@ async def health_check():
         "service": "orchestrator",
         "timestamp": datetime.now().isoformat(),
         "agents_count": len(orchestrator.agent_endpoints),
-        "scheduler_backend": orchestrator.nanobot_runner.backend,
+        "scheduler_backend": orchestrator.workflow_runner.backend,
         "dataset": orchestrator.dataset_summary,
     }
 
@@ -846,7 +874,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "orchestrator:app",
         host="0.0.0.0",
-        port=7860,
+        port=int(os.getenv("ORCHESTRATOR_PORT", "7861")),
         reload=True,
         log_level="info"
     )
