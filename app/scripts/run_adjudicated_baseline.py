@@ -76,14 +76,54 @@ def rule_feature_text(text: str) -> str:
     return " ".join(tokens)
 
 
-def text_value(row: Mapping[str, Any], *, use_rule_features: bool = False) -> str:
+def structural_feature_text(text: str) -> str:
+    """Encode section, citation, page and reproducibility counts as tokens."""
+    normalized = re.sub(r"\s+", " ", text or "")
+    tokens: list[str] = []
+    section_count = len(re.findall(r"(?m)^\s*(?:#{1,6}\s+|\d+(?:\.\d+){0,3}\s+)\S+", text or ""))
+    tokens.append(f"STRUCT_SECTION_BIN_{min(section_count // 5, 20) * 5}")
+    page_count = len(re.findall(r"<!--\s*page:\d+\s*-->", text or "", flags=re.IGNORECASE))
+    if page_count:
+        tokens.append(f"STRUCT_PAGE_BIN_{min(page_count // 10, 20) * 10}")
+    reference_numbers = [int(value) for value in re.findall(r"(?:^|\n)\s*\[(\d{1,3})\]", text or "")]
+    if reference_numbers:
+        tokens.append(f"STRUCT_REFERENCE_BIN_{min(max(reference_numbers) // 20, 10) * 20}")
+    year_mentions = re.findall(r"\b(19\d{2}|20\d{2})\b", normalized)
+    tokens.append(f"STRUCT_YEAR_MENTION_BIN_{min(len(year_mentions) // 10, 20) * 10}")
+    table_count = len(re.findall(r"(?:表|table)\s*[-\d一二三四五六七八九十]+", normalized, flags=re.IGNORECASE))
+    figure_count = len(re.findall(r"(?:图|figure)\s*[-\d一二三四五六七八九十]+", normalized, flags=re.IGNORECASE))
+    tokens.append(f"STRUCT_TABLE_BIN_{min(table_count, 20)}")
+    tokens.append(f"STRUCT_FIGURE_BIN_{min(figure_count, 20)}")
+    for token, pattern in {
+        "STRUCT_HAS_PSEUDOCODE": r"伪代码|算法\s*\d|algorithm\s*\d",
+        "STRUCT_HAS_FORMAL_MODEL": r"数学模型|形式化|状态机|复杂度|目标函数|约束条件",
+        "STRUCT_HAS_BASELINE": r"对比实验|基线|baseline|现有方法|state[- ]of[- ]the[- ]art",
+        "STRUCT_HAS_REPRODUCIBILITY": r"随机种子|random seed|重复实验|重复次数|标准差|standard deviation|超参数",
+        "STRUCT_HAS_DATASET": r"数据集|dataset|样本量|训练集|测试集|验证集",
+    }.items():
+        if re.search(pattern, normalized, flags=re.IGNORECASE):
+            tokens.append(token)
+    return " ".join(tokens)
+
+
+def text_value(
+    row: Mapping[str, Any],
+    *,
+    use_rule_features: bool = False,
+    use_structural_features: bool = False,
+) -> str:
     # Use only paper text, not the dimension/issue fields embedded in `input`.
     text = str(row.get("paper_text_window") or "").strip()
     if text:
         base = text
     else:
         base = str(row.get("input") or "").strip()
-    return f"{base}\n{rule_feature_text(base)}" if use_rule_features else base
+    features: list[str] = []
+    if use_rule_features:
+        features.append(rule_feature_text(base))
+    if use_structural_features:
+        features.append(structural_feature_text(base))
+    return f"{base}\n{' '.join(features)}" if features else base
 
 
 def label_counts(rows: Iterable[Mapping[str, Any]], field: str) -> Dict[str, int]:
@@ -97,6 +137,7 @@ def evaluate_field(
     *,
     max_features: int,
     use_rule_features: bool = False,
+    use_structural_features: bool = False,
 ) -> Dict[str, Any]:
     train_rows = [row for row in train if target_value(row, field)]
     validation_rows = [row for row in validation if target_value(row, field)]
@@ -121,11 +162,17 @@ def evaluate_field(
             ("classifier", LogisticRegression(max_iter=500, class_weight="balanced")),
         ]
     )
-    train_text = [text_value(row, use_rule_features=use_rule_features) for row in train_rows]
+    train_text = [
+        text_value(row, use_rule_features=use_rule_features, use_structural_features=use_structural_features)
+        for row in train_rows
+    ]
     train_labels = [target_value(row, field) for row in train_rows]
     sample_weights = [float(row.get("label_weight") or 1.0) for row in train_rows]
     model.fit(train_text, train_labels, classifier__sample_weight=sample_weights)
-    validation_text = [text_value(row, use_rule_features=use_rule_features) for row in validation_rows]
+    validation_text = [
+        text_value(row, use_rule_features=use_rule_features, use_structural_features=use_structural_features)
+        for row in validation_rows
+    ]
     expected = [target_value(row, field) for row in validation_rows]
     predicted = model.predict(validation_text)
     return {
@@ -139,9 +186,19 @@ def evaluate_field(
         "macro_f1": float(f1_score(expected, predicted, labels=labels, average="macro", zero_division=0)),
         "weighted_train_label_sum": float(sum(sample_weights)),
         "features": max_features,
-        "feature_mode": "paper_text_plus_review_rules" if use_rule_features else "paper_text_only",
+        "feature_mode": feature_mode(use_rule_features, use_structural_features),
         "metric_scope": "proxy_and_ai_weak_validation_labels; not mentor_gold",
     }
+
+
+def feature_mode(use_rule_features: bool, use_structural_features: bool) -> str:
+    if use_rule_features and use_structural_features:
+        return "paper_text_plus_review_rules_and_structure"
+    if use_structural_features:
+        return "paper_text_plus_structure"
+    if use_rule_features:
+        return "paper_text_plus_review_rules"
+    return "paper_text_only"
 
 
 def run_experiment(
@@ -150,6 +207,7 @@ def run_experiment(
     *,
     max_features: int,
     use_rule_features: bool = False,
+    use_structural_features: bool = False,
 ) -> Dict[str, Any]:
     if any(row.get("split") == "test" for row in list(train) + list(validation)):
         raise ValueError("test rows are frozen")
@@ -159,7 +217,7 @@ def run_experiment(
         "train_records": len(train),
         "validation_records": len(validation),
         "label_sources": dict(Counter(str(row.get("label_source")) for row in train + validation)),
-        "feature_mode": "paper_text_plus_review_rules" if use_rule_features else "paper_text_only",
+        "feature_mode": feature_mode(use_rule_features, use_structural_features),
         "fields": {
             field: evaluate_field(
                 train,
@@ -167,6 +225,7 @@ def run_experiment(
                 field,
                 max_features=max_features,
                 use_rule_features=use_rule_features,
+                use_structural_features=use_structural_features,
             )
             for field in FIELDS
         },
@@ -179,6 +238,7 @@ def main() -> int:
     parser.add_argument("--validation", type=Path, default=Path("outputs/experiments/adjudicated_validation.jsonl"))
     parser.add_argument("--max-features", type=int, default=30000)
     parser.add_argument("--rule-features", action="store_true", help="append deterministic review-standard tokens")
+    parser.add_argument("--structural-features", action="store_true", help="append section/citation/table structure tokens")
     parser.add_argument("--output", type=Path, default=Path("outputs/experiments/adjudicated_baseline.json"))
     args = parser.parse_args()
     if args.max_features < 100:
@@ -188,6 +248,7 @@ def main() -> int:
         read_jsonl(args.validation),
         max_features=args.max_features,
         use_rule_features=args.rule_features,
+        use_structural_features=args.structural_features,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

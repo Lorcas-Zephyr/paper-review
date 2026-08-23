@@ -5,7 +5,7 @@ import pytest
 
 from scripts.build_adjudicated_training_dataset import build_dataset
 from scripts.build_final_proxy_reference import build_proxy, load_standard
-from scripts.run_adjudicated_baseline import rule_feature_text, run_experiment
+from scripts.run_adjudicated_baseline import rule_feature_text, run_experiment, structural_feature_text
 
 
 def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
@@ -169,3 +169,6 @@ def test_weighted_baseline_rejects_test_and_reports_fields():
     assert "RULE_HAS_REPRODUCIBILITY_DETAIL" in rule_feature_text(train[0]["paper_text_window"])
     enhanced = run_experiment(train, validation, max_features=100, use_rule_features=True)
     assert enhanced["feature_mode"] == "paper_text_plus_review_rules"
+    assert "STRUCT_HAS_REPRODUCIBILITY" in structural_feature_text(train[0]["paper_text_window"])
+    structural = run_experiment(train, validation, max_features=100, use_structural_features=True)
+    assert structural["feature_mode"] == "paper_text_plus_structure"
