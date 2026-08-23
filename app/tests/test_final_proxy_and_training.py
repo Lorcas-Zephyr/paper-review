@@ -6,7 +6,7 @@ import pytest
 from scripts.build_adjudicated_training_dataset import build_dataset
 from scripts.build_final_proxy_reference import build_proxy, load_standard
 from scripts.run_adjudicated_baseline import rule_feature_text, run_experiment, structural_feature_text
-from scripts.evaluate_evidence_grounding import evaluate_rows, normalize
+from scripts.evaluate_evidence_grounding import evaluate_rows, fuzzy_quote_match, normalize
 
 
 def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
@@ -184,3 +184,4 @@ def test_grounding_reports_precision_and_non_estimable_recall():
     assert report["grounded_records"] == 1
     assert report["grounding_precision"] == 0.5
     assert report["evidence_recall"]["status"] == "not_estimable"
+    assert fuzzy_quote_match("this is a long evidence fragment with enough stable characters", "this is a long evidence fragment with enough stable characters")

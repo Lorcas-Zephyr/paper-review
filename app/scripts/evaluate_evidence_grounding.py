@@ -35,6 +35,32 @@ def normalize(value: str) -> str:
     return re.sub(r"\s+", "", value or "").replace("[REDACTED]", "")
 
 
+def loose_normalize(value: str) -> str:
+    """Normalize OCR/Markdown punctuation without inventing characters."""
+    value = re.sub(r"<[^>]+>", " ", value or "")
+    value = value.replace("[REDACTED]", "")
+    value = value.lower()
+    return re.sub(r"[^0-9a-z\u3400-\u9fff]+", "", value)
+
+
+def fuzzy_quote_match(quote: str, paper_text: str) -> bool:
+    """Conservative chunk match for OCR/line-break variants.
+
+    A quote is fuzzy-grounded only when it has at least three 12-character
+    chunks and at least 70% of those chunks occur in the full paper text.
+    Short quotes remain strict-only to avoid common-word false positives.
+    """
+    quote = loose_normalize(quote)
+    paper_text = loose_normalize(paper_text)
+    if len(quote) < 36 or not paper_text:
+        return False
+    chunks = [quote[index : index + 12] for index in range(0, len(quote) - 11, 8)]
+    if len(chunks) < 3:
+        return False
+    hits = sum(chunk in paper_text for chunk in chunks)
+    return hits / len(chunks) >= 0.70
+
+
 def quote_from_row(row: Mapping[str, Any]) -> str:
     evidence = row.get("evidence")
     if isinstance(evidence, Mapping):
@@ -61,6 +87,8 @@ def evaluate_rows(rows: Iterable[Mapping[str, Any]], texts: Mapping[str, str], s
     rows = list(rows)
     with_quote = [row for row in rows if quote_from_row(row)]
     grounded = 0
+    loose_grounded = 0
+    fuzzy_grounded = 0
     missing_paper_text = 0
     by_split: Counter[str] = Counter()
     grounded_by_split: Counter[str] = Counter()
@@ -71,10 +99,20 @@ def evaluate_rows(rows: Iterable[Mapping[str, Any]], texts: Mapping[str, str], s
         if not paper_text:
             missing_paper_text += 1
             continue
-        quote = normalize(quote_from_row(row))
-        if len(quote) >= 6 and quote in paper_text:
+        raw_quote = quote_from_row(row)
+        quote = normalize(raw_quote)
+        loose_quote = loose_normalize(raw_quote)
+        loose_paper = loose_normalize(paper_text)
+        strict_match = len(quote) >= 6 and quote in paper_text
+        loose_match = len(loose_quote) >= 6 and loose_quote in loose_paper
+        fuzzy_match = fuzzy_quote_match(raw_quote, paper_text)
+        if strict_match:
             grounded += 1
             grounded_by_split[split] += 1
+        if loose_match:
+            loose_grounded += 1
+        if fuzzy_match:
+            fuzzy_grounded += 1
     denominator = len(with_quote)
     return {
         "source": source,
@@ -82,8 +120,12 @@ def evaluate_rows(rows: Iterable[Mapping[str, Any]], texts: Mapping[str, str], s
         "records_with_evidence": denominator,
         "grounded_records": grounded,
         "ungrounded_records": denominator - grounded,
+        "loose_normalized_grounded_records": loose_grounded,
+        "fuzzy_grounded_records": fuzzy_grounded,
         "missing_paper_text_records": missing_paper_text,
         "grounding_precision": grounded / denominator if denominator else None,
+        "loose_normalized_precision": loose_grounded / denominator if denominator else None,
+        "fuzzy_candidate_rate": fuzzy_grounded / denominator if denominator else None,
         "evidence_coverage": denominator / len(rows) if rows else None,
         "grounding_by_split": {
             split: {
@@ -111,7 +153,7 @@ def main() -> int:
     proxy = read_jsonl(args.proxy)
     texts = load_texts(args.parse_cache, [row.get("paper_id") for row in annotations + proxy])
     report = {
-        "metric": "strict_normalized_substring_grounding",
+        "metric": "strict_grounding_plus_fuzzy_candidate_search",
         "data_policy": "non-test AI/proxy rows only; frozen test excluded",
         "paper_text_count": sum(bool(value) for value in texts.values()),
         "ai": evaluate_rows(annotations, texts, "ai_generated"),
