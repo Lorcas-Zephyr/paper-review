@@ -334,11 +334,34 @@ class MarkdownReportGenerator:
 
                 lines.append("")
 
+        # 优先级引擎的结构化证据状态摘要。该摘要与旧版
+        # conflict_resolution.evidence_validation 并列保留，避免把 fuzzy
+        # 候选误写成已验证证据。
+        evidence_status_counts = metadata.get("evidence_status_counts", {})
+        if isinstance(evidence_status_counts, dict):
+            ordered_statuses = (
+                "strict", "loose", "fuzzy_candidate", "ungrounded", "missing", "unverified"
+            )
+            lines.extend([
+                "### 4.4 证据定位状态",
+                "",
+                "运行时将每条 Finding 的证据定位状态单独记录；`fuzzy_candidate` 只表示候选命中，不能替代人工确认。",
+                "",
+            ])
+            for status in ordered_statuses:
+                if status in evidence_status_counts:
+                    lines.append(f"- **{status}**: {evidence_status_counts.get(status, 0)} 条")
+            review_required = metadata.get("evidence_review_required_count", 0)
+            lines.extend([
+                f"- **高风险证据待复核**: {review_required} 条",
+                "",
+            ])
+
         if evidence_enforcement:
             removed_count = evidence_enforcement.get("removed_count", 0)
             if removed_count > 0:
                 lines.extend([
-                    "### 4.4 强制证据关联",
+                    "### 4.5 强制证据关联",
                     "",
                     f"**剔除的无证据问题**: {removed_count} 个",
                     "",
