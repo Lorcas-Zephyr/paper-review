@@ -230,7 +230,10 @@ class ReflectionOrchestrator:
 
             # 步骤1：优先级排序和复核标记
             logger.info("步骤1: 优先级排序和复核标记")
-            sorted_results, review_marks = self.review_engine.process_audit_results(audit_results)
+            sorted_results, review_marks = self.review_engine.process_audit_results(
+                audit_results,
+                paper_content=paper_content,
+            )
 
             # 步骤2：冲突裁决
             logger.info("步骤2: 冲突裁决")
@@ -490,6 +493,17 @@ class ReflectionOrchestrator:
             major_issues = dedupe_prioritized_issues(major_issues)
             minor_issues = dedupe_prioritized_issues(minor_issues)
 
+            evidence_status_counts: Dict[str, int] = {}
+            for sorted_result in sorted_results:
+                status = sorted_result.evidence_status or "unverified"
+                evidence_status_counts[status] = evidence_status_counts.get(status, 0) + 1
+            evidence_review_result_ids = [
+                result_id
+                for mark in review_marks
+                if mark.mark_type == "Evid_Missing"
+                for result_id in mark.related_result_ids
+            ]
+
             # 使用 ReflectionResult 模型
             result = ReflectionResult(
                 paper_id=paper_id,
@@ -510,6 +524,9 @@ class ReflectionOrchestrator:
                     "reflection_blend_weight": blend_w if agent_hint is not None else None,
                     "conflict_penalty": conflict_penalty,
                     "evidence_validation": evidence_validation,
+                    "evidence_status_counts": evidence_status_counts,
+                    "evidence_review_required_count": len(evidence_review_result_ids),
+                    "evidence_review_required_result_ids": evidence_review_result_ids,
                     "review_marks_count": len(review_marks),
                     "sorted_results_count": len(sorted_results),
                     "usage_tokens": conflict_response.usage.get("tokens", 0),

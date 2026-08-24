@@ -7,6 +7,7 @@ from scripts.build_adjudicated_training_dataset import build_dataset
 from scripts.build_final_proxy_reference import build_proxy, load_standard
 from scripts.run_adjudicated_baseline import rule_feature_text, run_experiment, structural_feature_text
 from scripts.evaluate_evidence_grounding import evaluate_rows, fuzzy_quote_match, normalize
+from scripts.build_evidence_review_queue import build_queue, classify_evidence
 
 
 def test_proxy_adds_standard_provenance_and_rejects_test(tmp_path: Path):
@@ -185,3 +186,26 @@ def test_grounding_reports_precision_and_non_estimable_recall():
     assert report["grounding_precision"] == 0.5
     assert report["evidence_recall"]["status"] == "not_estimable"
     assert fuzzy_quote_match("this is a long evidence fragment with enough stable characters", "this is a long evidence fragment with enough stable characters")
+
+
+def test_evidence_queue_keeps_fuzzy_candidates_pending(tmp_path: Path):
+    paper_id = "p1"
+    cache = tmp_path / "parse-cache"
+    cache.mkdir()
+    text = "这是一个足够长的证据片段，用于说明实验设置和结果，并且包含稳定的原文字符。"
+    (cache / f"{paper_id}-paper.json").write_text(json.dumps({"text": text}, ensure_ascii=False), encoding="utf-8")
+    rows = [{
+        "sample_id": "s1",
+        "paper_id": paper_id,
+        "split": "train",
+        "dimension": "experiment.reproducibility",
+        "issue_type": "missing_seed",
+        "decision": "modify",
+        "severity": "major",
+        "evidence_quote": text,
+    }]
+    queue = build_queue(rows, cache)
+    assert queue[0]["evidence_status_auto"] == "strict"
+    assert queue[0]["manual_status"] == "pending"
+    assert queue[0]["manual_gold_status"] == "not_reviewed"
+    assert classify_evidence("不存在的长证据片段" * 6, text)["status"] == "ungrounded"

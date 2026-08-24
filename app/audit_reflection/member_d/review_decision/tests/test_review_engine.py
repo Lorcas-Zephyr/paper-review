@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 from core.review_engine import ReviewDecisionEngine
 
 # 测试数据
@@ -34,7 +35,8 @@ TEST_AUDIT_DATA = [
 
 @pytest.fixture
 def review_engine():
-    return ReviewDecisionEngine(config_path="config/rule_config.json")
+    config_path = Path(__file__).resolve().parents[1] / "config" / "rule_config.json"
+    return ReviewDecisionEngine(config_path=str(config_path))
 
 def test_calculate_sort_score(review_engine):
     """测试排序得分计算"""
@@ -60,6 +62,21 @@ def test_check_review_trigger(review_engine):
     assert trigger is True
     assert mark_type in ["Conf_Low", "Evid_Missing"]
 
+    grounded = result.model_copy(update={
+        "confidence": 0.95,
+        "evidence": "原文连续片段",
+        "evidence_status": "strict",
+        "evidence_method": "strict",
+    })
+    trigger, mark_type, _ = review_engine.check_review_trigger(grounded)
+    assert trigger is False
+
+    fuzzy = grounded.model_copy(update={"evidence_status": "fuzzy_candidate"})
+    trigger, mark_type, reason = review_engine.check_review_trigger(fuzzy)
+    assert trigger is True
+    assert mark_type == "Evid_Missing"
+    assert "fuzzy_candidate" in reason
+
 def test_process_audit_results(review_engine):
     """测试完整处理流程"""
     sorted_results, review_marks = review_engine.process_audit_results(TEST_AUDIT_DATA)
@@ -69,6 +86,28 @@ def test_process_audit_results(review_engine):
     assert sorted_results[0].sort_score == 1.3
     # 验证复核标记数量
     assert len(review_marks) >= 2  # 证据缺失 + 冲突
+
+
+def test_process_audit_results_preserves_evidence_status(review_engine):
+    sorted_results, review_marks = review_engine.process_audit_results([
+        {
+            "audit_agent": "Experiment_Audit",
+            "result_id": "RES-EVID",
+            "audit_point": "实验可复现性",
+            "problem_level": "Major",
+            "confidence": 0.95,
+            "evidence": "候选摘录",
+            "evidence_validation": {
+                "exists": True,
+                "method": "fuzzy_candidate",
+                "confidence": 0.52,
+            },
+            "impact_scope": "核心部分",
+        }
+    ])
+    assert sorted_results[0].evidence_status == "fuzzy_candidate"
+    assert sorted_results[0].evidence_method == "fuzzy_candidate"
+    assert review_marks[0].mark_type == "Evid_Missing"
 
 if __name__ == "__main__":
     pytest.main(["-v", "tests/test_review_engine.py"])

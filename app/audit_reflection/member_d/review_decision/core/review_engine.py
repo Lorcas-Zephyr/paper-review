@@ -14,6 +14,12 @@ class AuditResult(BaseModel):
     problem_level: str = Field(..., description="问题等级：Critical/Major/Minor/None")
     confidence: float = Field(..., ge=0.0, le=1.0, description="置信度（0-1）")
     evidence: str = Field(..., description="问题证据")
+    evidence_status: str = Field(
+        default="unverified",
+        description="证据状态：strict/loose/fuzzy_candidate/ungrounded/missing/unverified",
+    )
+    evidence_method: str = Field(default="", description="证据定位方法")
+    evidence_validation_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     impact_scope: str = Field(default="无明确范围", description="影响范围：核心部分/非核心部分/无明确范围")
     audit_time: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
@@ -55,6 +61,8 @@ class SortedAuditResult(BaseModel):
     sort_score: float = Field(..., description="排序得分，保留2位小数")
     mark_status: str = Field(..., description="是否标记复核：是/否")
     priority_rank: int = Field(...)
+    evidence_status: str = Field(default="unverified")
+    evidence_method: str = Field(default="")
 
 
 # ====================== 核心引擎类 ======================
@@ -87,9 +95,71 @@ class ReviewDecisionEngine:
                 value = level_mapping.get(value, value)
 
             normalized_data[new_field] = value
+        aliases = {
+            "audit_point": ("point", "audit_point", "old_audit_point"),
+            "problem_level": ("level", "audit_level", "problem_level", "old_problem_level"),
+            "confidence": ("confidence", "model_confidence", "score", "old_confidence"),
+        }
+        for target, keys in aliases.items():
+            if normalized_data.get(target) in (None, ""):
+                for key in keys:
+                    if raw_audit_data.get(key) not in (None, ""):
+                        normalized_data[target] = raw_audit_data[key]
+                        break
+        if normalized_data.get("problem_level"):
+            level_mapping = {
+                "Info": "None", "Pass": "None", "Warning": "Minor",
+                "Critical": "Critical", "Major": "Major", "Minor": "Minor", "None": "None",
+            }
+            normalized_data["problem_level"] = level_mapping.get(
+                str(normalized_data["problem_level"]), normalized_data["problem_level"]
+            )
+        if normalized_data.get("confidence") not in (None, ""):
+            try:
+                confidence = float(normalized_data["confidence"])
+                normalized_data["confidence"] = confidence / 100.0 if confidence > 1 else confidence
+            except (TypeError, ValueError):
+                normalized_data["confidence"] = 0.5
+        if not normalized_data.get("evidence"):
+            normalized_data["evidence"] = raw_audit_data.get("evidence_quote", "") or ""
         # 补充其他必要字段
         for key in ["audit_agent", "result_id", "impact_scope"]:
             normalized_data[key] = raw_audit_data.get(key, "")
+
+        # 证据校验由解析/grounding阶段完成；引擎只消费其结构化结果。
+        # 没有校验结果时保持 unverified，不能把模型摘录默认为可信证据。
+        validation = raw_audit_data.get("evidence_validation")
+        if not isinstance(validation, dict):
+            validation = raw_audit_data.get("evidence_grounding")
+        if isinstance(validation, dict):
+            exists = validation.get("exists")
+            method = str(validation.get("method") or "")
+            if exists is False:
+                status = "ungrounded"
+            elif method in {"exact", "strict"}:
+                status = "strict"
+            elif method in {"loose", "normalized"}:
+                status = "loose"
+            elif method in {"fuzzy", "fuzzy_candidate", "semantic"}:
+                status = "fuzzy_candidate"
+            else:
+                status = str(validation.get("status") or "unverified")
+            normalized_data["evidence_status"] = status
+            normalized_data["evidence_method"] = method
+            normalized_data["evidence_validation_confidence"] = validation.get("confidence", 0.0) or 0.0
+        elif not str(normalized_data.get("evidence") or "").strip():
+            normalized_data["evidence_status"] = "missing"
+        else:
+            normalized_data["evidence_status"] = str(raw_audit_data.get("evidence_status") or "unverified")
+            normalized_data["evidence_method"] = str(raw_audit_data.get("evidence_method") or "")
+
+        # Accept explicit top-level fields from already-normalized findings.
+        if raw_audit_data.get("evidence_status"):
+            normalized_data["evidence_status"] = str(raw_audit_data["evidence_status"])
+        if raw_audit_data.get("evidence_method"):
+            normalized_data["evidence_method"] = str(raw_audit_data["evidence_method"])
+        if raw_audit_data.get("evidence_validation_confidence") is not None:
+            normalized_data["evidence_validation_confidence"] = raw_audit_data["evidence_validation_confidence"]
         return normalized_data
 
     def calculate_sort_score(self, problem_level: str, impact_scope: str) -> float:
@@ -110,8 +180,11 @@ class ReviewDecisionEngine:
         if 0 < audit_result.confidence < threshold:
             return True, "Conf_Low", f"置信度{audit_result.confidence}低于阈值{threshold}"
 
-        # 2. 证据缺失已由统一的防幻觉机制(evidence_enforcement)在冲突裁决阶段处理，
-        # 这里不再单独抛出黄框警告，以免造成页面上的重复提示干扰用户。
+        # 2. 高风险结论没有可定位证据时必须进入人工复核。
+        # fuzzy_candidate 只代表检索候选，不等于已验证的原文证据。
+        if audit_result.problem_level in {"Critical", "Major"} and audit_result.evidence_status not in {"strict", "loose"}:
+            status = audit_result.evidence_status
+            return True, "Evid_Missing", f"高风险问题证据状态为 {status}，尚未形成可审计原文定位"
 
         return False, "", ""
 
@@ -202,7 +275,9 @@ class ReviewDecisionEngine:
                 problem_level=result.problem_level,
                 sort_score=sort_score,
                 mark_status=mark_status,
-                priority_rank=0  # 后续统一排序
+                priority_rank=0,  # 后续统一排序
+                evidence_status=result.evidence_status,
+                evidence_method=result.evidence_method,
             )
             sorted_results.append(sorted_result)
 

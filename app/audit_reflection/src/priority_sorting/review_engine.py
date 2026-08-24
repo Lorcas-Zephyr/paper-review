@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Tuple
@@ -32,6 +33,12 @@ class AuditResult(BaseModel):
     problem_level: str = Field(..., description="问题等级：Critical/Major/Minor/None")
     confidence: float = Field(..., ge=0.0, le=1.0, description="置信度（0-1）")
     evidence: str = Field(..., description="问题证据")
+    evidence_status: str = Field(
+        default="unverified",
+        description="证据状态：strict/loose/fuzzy_candidate/ungrounded/missing/unverified",
+    )
+    evidence_method: str = Field(default="", description="证据定位方法")
+    evidence_validation_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     impact_scope: str = Field(default="无明确范围", description="影响范围：核心部分/非核心部分/无明确范围")
     audit_time: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
@@ -73,6 +80,8 @@ class SortedAuditResult(BaseModel):
     sort_score: float = Field(..., description="排序得分，保留2位小数")
     mark_status: str = Field(..., description="是否标记复核：是/否")
     priority_rank: int = Field(...)
+    evidence_status: str = Field(default="unverified")
+    evidence_method: str = Field(default="")
 
 
 # ====================== 核心引擎类 ======================
@@ -85,7 +94,41 @@ class ReviewDecisionEngine:
         self.review_config = self.config["review_trigger"]
         self.field_mapping = self.config["field_mapping"]
 
-    def _normalize_audit_fields(self, raw_audit_data: Dict[str, Any]) -> Dict[str, Any]:
+    @staticmethod
+    def _strict_normalize(value: str) -> str:
+        return re.sub(r"\s+", "", value or "").replace("[REDACTED]", "")
+
+    @staticmethod
+    def _loose_normalize(value: str) -> str:
+        value = re.sub(r"<[^>]+>", " ", value or "")
+        value = value.replace("[REDACTED]", "").lower()
+        return re.sub(r"[^0-9a-z\u3400-\u9fff]+", "", value)
+
+    @classmethod
+    def _classify_evidence(cls, quote: str, paper_content: str) -> Tuple[str, str]:
+        """Classify a quote without treating fuzzy candidates as verified."""
+        if not quote:
+            return "missing", "none"
+        strict_quote = cls._strict_normalize(quote)
+        strict_paper = cls._strict_normalize(paper_content)
+        if len(strict_quote) >= 6 and strict_quote in strict_paper:
+            return "strict", "strict"
+        loose_quote = cls._loose_normalize(quote)
+        loose_paper = cls._loose_normalize(paper_content)
+        if len(loose_quote) >= 6 and loose_quote in loose_paper:
+            return "loose", "loose_normalized"
+        if len(loose_quote) >= 36 and loose_paper:
+            chunks = [loose_quote[index:index + 12] for index in range(0, len(loose_quote) - 11, 8)]
+            hits = sum(chunk in loose_paper for chunk in chunks)
+            if len(chunks) >= 3 and hits / len(chunks) >= 0.70:
+                return "fuzzy_candidate", "fuzzy_candidate_search"
+        return "ungrounded", "none"
+
+    def _normalize_audit_fields(
+        self,
+        raw_audit_data: Dict[str, Any],
+        paper_content: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """字段标准化：统一不同审计组的字段命名"""
         normalized_data = {}
         for old_field, new_field in self.field_mapping["audit_result"].items():
@@ -118,6 +161,39 @@ class ReviewDecisionEngine:
 
             normalized_data[new_field] = value
 
+        # 实际 Agent payload 还会使用 level/score/point 等短字段；统一别名
+        # 后再执行下方的分数和证据策略，避免整条 Finding 因字段名差异被跳过。
+        aliases = {
+            "audit_point": ("point", "audit_point", "old_audit_point"),
+            "problem_level": ("level", "audit_level", "problem_level", "old_problem_level"),
+            "confidence": ("confidence", "model_confidence", "score", "old_confidence"),
+        }
+        for target, keys in aliases.items():
+            if normalized_data.get(target) in (None, ""):
+                for key in keys:
+                    if raw_audit_data.get(key) not in (None, ""):
+                        normalized_data[target] = raw_audit_data[key]
+                        break
+
+        if normalized_data.get("problem_level"):
+            level_mapping = {
+                "Info": "None", "Pass": "None", "Warning": "Minor",
+                "Critical": "Critical", "Major": "Major", "Minor": "Minor", "None": "None",
+            }
+            normalized_data["problem_level"] = level_mapping.get(
+                str(normalized_data["problem_level"]), normalized_data["problem_level"]
+            )
+        if normalized_data.get("confidence") not in (None, ""):
+            try:
+                confidence = float(normalized_data["confidence"])
+                normalized_data["confidence"] = confidence / 100.0 if confidence > 1 else confidence
+            except (TypeError, ValueError):
+                normalized_data["confidence"] = 0.5
+
+        # 不同 Agent 使用 evidence_quote / evidence 两种字段名；统一到 evidence。
+        if not normalized_data.get("evidence"):
+            normalized_data["evidence"] = raw_audit_data.get("evidence_quote", "") or ""
+
         # 补充其他必要字段
         for key in ["audit_agent", "result_id"]:
             normalized_data[key] = raw_audit_data.get(key, "")
@@ -125,6 +201,45 @@ class ReviewDecisionEngine:
         # impact_scope默认值
         if not normalized_data.get("impact_scope"):
             normalized_data["impact_scope"] = "无明确范围"
+
+        # 证据校验由解析/grounding阶段完成；引擎只消费其结构化结果。
+        # 没有校验结果时保持 unverified，不能把模型摘录默认为可信证据。
+        validation = raw_audit_data.get("evidence_validation")
+        if not isinstance(validation, dict):
+            validation = raw_audit_data.get("evidence_grounding")
+        if isinstance(validation, dict):
+            exists = validation.get("exists")
+            method = str(validation.get("method") or "")
+            if exists is False:
+                status = "ungrounded"
+            elif method in {"exact", "strict"}:
+                status = "strict"
+            elif method in {"loose", "normalized"}:
+                status = "loose"
+            elif method in {"fuzzy", "fuzzy_candidate", "semantic"}:
+                status = "fuzzy_candidate"
+            else:
+                status = str(validation.get("status") or "unverified")
+            normalized_data["evidence_status"] = status
+            normalized_data["evidence_method"] = method
+            normalized_data["evidence_validation_confidence"] = validation.get("confidence", 0.0) or 0.0
+        elif not str(normalized_data.get("evidence") or "").strip():
+            normalized_data["evidence_status"] = "missing"
+        elif paper_content:
+            status, method = self._classify_evidence(str(normalized_data.get("evidence") or ""), paper_content)
+            normalized_data["evidence_status"] = status
+            normalized_data["evidence_method"] = method
+        else:
+            normalized_data["evidence_status"] = str(raw_audit_data.get("evidence_status") or "unverified")
+            normalized_data["evidence_method"] = str(raw_audit_data.get("evidence_method") or "")
+
+        # Accept explicit top-level fields from already-normalized findings.
+        if raw_audit_data.get("evidence_status"):
+            normalized_data["evidence_status"] = str(raw_audit_data["evidence_status"])
+        if raw_audit_data.get("evidence_method"):
+            normalized_data["evidence_method"] = str(raw_audit_data["evidence_method"])
+        if raw_audit_data.get("evidence_validation_confidence") is not None:
+            normalized_data["evidence_validation_confidence"] = raw_audit_data["evidence_validation_confidence"]
 
         return normalized_data
 
@@ -146,8 +261,11 @@ class ReviewDecisionEngine:
         if 0 < audit_result.confidence < threshold:
             return True, "Conf_Low", f"置信度{audit_result.confidence}低于阈值{threshold}"
 
-        # 2. 证据缺失已由统一的防幻觉机制(evidence_enforcement)在冲突裁决阶段处理，
-        # 这里不再单独抛出黄框警告，以免造成页面上的重复提示干扰用户。
+        # 2. 高风险结论没有可定位证据时必须进入人工复核。
+        # fuzzy_candidate 只代表检索候选，不等于已验证的原文证据。
+        if audit_result.problem_level in {"Critical", "Major"} and audit_result.evidence_status not in {"strict", "loose"}:
+            status = audit_result.evidence_status
+            return True, "Evid_Missing", f"高风险问题证据状态为 {status}，尚未形成可审计原文定位"
 
         return False, "", ""
 
@@ -187,7 +305,11 @@ class ReviewDecisionEngine:
 
         return conflict_marks
 
-    def process_audit_results(self, raw_audit_list: List[Dict[str, Any]]) -> Tuple[
+    def process_audit_results(
+        self,
+        raw_audit_list: List[Dict[str, Any]],
+        paper_content: Optional[str] = None,
+    ) -> Tuple[
         List[SortedAuditResult], List[ReviewMarkResult]]:
         """处理审计结果：排序+复核标记"""
         # 1. 字段标准化
@@ -214,7 +336,7 @@ class ReviewDecisionEngine:
                 raw_data["result_id"] = synthetic
                 raw_data["id"] = synthetic
 
-                normalized_data = self._normalize_audit_fields(raw_data)
+                normalized_data = self._normalize_audit_fields(raw_data, paper_content=paper_content)
                 try:
                     audit_result = AuditResult(**normalized_data)
                     normalized_results.append(audit_result)
@@ -259,7 +381,9 @@ class ReviewDecisionEngine:
                 problem_level=result.problem_level,
                 sort_score=sort_score,
                 mark_status=mark_status,
-                priority_rank=0  # 后续统一排序
+                priority_rank=0,  # 后续统一排序
+                evidence_status=result.evidence_status,
+                evidence_method=result.evidence_method,
             )
             sorted_results.append(sorted_result)
 

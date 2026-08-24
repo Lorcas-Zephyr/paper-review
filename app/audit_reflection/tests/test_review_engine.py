@@ -1,4 +1,5 @@
 import pytest
+from pathlib import Path
 from core.review_engine import ReviewDecisionEngine
 
 # 测试数据
@@ -34,7 +35,8 @@ TEST_AUDIT_DATA = [
 
 @pytest.fixture
 def review_engine():
-    return ReviewDecisionEngine(config_path="config/rule_config.json")
+    config_path = Path(__file__).resolve().parents[1] / "member_d" / "review_decision" / "config" / "rule_config.json"
+    return ReviewDecisionEngine(config_path=str(config_path))
 
 def test_calculate_sort_score(review_engine):
     """测试排序得分计算"""
