@@ -1,103 +1,91 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-# ====================================================
-# 学术论文评审系统 - 一键启动（Git Bash / Linux / macOS）
-# 依赖：Python 3.10+、Node.js LTS；各子项目已 pip install 依赖
-# ====================================================
+# Academic paper review system - safe Unix launcher.
+# Services already healthy on their configured ports are reused. Every process
+# started here is recorded in log/runtime-pids.tsv for stop.sh.
 
-set -u
+APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKSPACE_ROOT="$(cd "$APP_ROOT/.." && pwd)"
+LOG_DIR="$APP_ROOT/log"
+PID_MANIFEST="$LOG_DIR/runtime-pids.tsv"
+PYTHON_BIN="${PYTHON_BIN:-$WORKSPACE_ROOT/.venv/bin/python}"
+if [[ ! -x "$PYTHON_BIN" ]]; then PYTHON_BIN="${PYTHON_BIN_FALLBACK:-python3}"; fi
+mkdir -p "$LOG_DIR"
 
-GREEN='\033[0;32m'
-BLUE='\033[0;34m'
-YELLOW='\033[0;33m'
-NC='\033[0m'
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR" || exit 1
+if [[ -f "$APP_ROOT/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$APP_ROOT/.env"
+  set +a
+fi
 export PYTHONUNBUFFERED=1
-export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$APP_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 export MINERU_MODEL_SOURCE="${MINERU_MODEL_SOURCE:-local}"
 export MINERU_DEVICE_MODE="${MINERU_DEVICE_MODE:-cuda}"
-ORCHESTRATOR_PORT="${ORCHESTRATOR_PORT:-7861}"
-FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 
-if [ -f "$SCRIPT_DIR/.env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$SCRIPT_DIR/.env"
-  set +a
+if [[ -f "$PID_MANIFEST" ]]; then
+  manifest_tmp="$(mktemp "$LOG_DIR/runtime-pids.XXXXXX")"
+  while IFS=$'\t' read -r old_name old_pid old_port; do
+    if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+      printf '%s\t%s\t%s\n' "$old_name" "$old_pid" "$old_port" >> "$manifest_tmp"
+    fi
+  done < "$PID_MANIFEST"
+  mv "$manifest_tmp" "$PID_MANIFEST"
+else
+  touch "$PID_MANIFEST"
 fi
 
-# ---------- 0. 统一日志目录 ----------
-LOG_DIR="$SCRIPT_DIR/log"
-mkdir -p "$LOG_DIR"
+healthy() {
+  local url="$1"
+  command -v curl >/dev/null 2>&1 && curl -fsS --max-time 3 "$url" >/dev/null 2>&1
+}
 
-echo -e "${BLUE}工作目录: ${SCRIPT_DIR}${NC}"
-echo -e "${BLUE}正在启动学术论文评审系统（全量服务）...${NC}"
-
-# ---------- 1. 文件与解析 ----------
-echo -e "${GREEN}[1/10] pdf_api 上传服务 :5000${NC}"
-(cd "$SCRIPT_DIR/pdf_api" && python -u main.py) > "$LOG_DIR/logs_pdf_api.log" 2>&1 &
-
-echo -e "${GREEN}[2/10] pdf_to_md 解析服务 :8002${NC}"
-(cd "$SCRIPT_DIR/pdf_to_md" && python -u main.py) > "$LOG_DIR/logs_pdftomd.log" 2>&1 &
-
-# ---------- 2. 四个审计 Agent（与 orchestrator 端口一致）----------
-echo -e "${GREEN}[3/10] audit_citation 文献审计 :8005${NC}"
-(cd "$SCRIPT_DIR/audit_citation" && python -u -m uvicorn main:app --host 0.0.0.0 --port 8005) > "$LOG_DIR/logs_agent_citation.log" 2>&1 &
-
-echo -e "${GREEN}[4/10] audit_experiment 实验审计 :8006${NC}"
-(cd "$SCRIPT_DIR/audit_experiment" && python -u group6_api_server.py) > "$LOG_DIR/logs_agent_experiment.log" 2>&1 &
-
-echo -e "${GREEN}[5/10] audit_format 格式审计 :8007${NC}"
-(cd "$SCRIPT_DIR/audit_format" && python -u main.py) > "$LOG_DIR/logs_agent_format.log" 2>&1 &
-
-echo -e "${GREEN}[6/10] audit_logic 逻辑审计 :8008${NC}"
-(cd "$SCRIPT_DIR/audit_logic" && python -u -m uvicorn src.logic_auditor.main:app --host 0.0.0.0 --port 8008) > "$LOG_DIR/logs_agent_logic.log" 2>&1 &
-
-# ---------- 3. 反思评估 HTTP 服务（前端健康检查；调度器内嵌管线不依赖此进程）----------
-echo -e "${GREEN}[7/10] audit_reflection 评估 API :8009${NC}"
-(cd "$SCRIPT_DIR/audit_reflection" && python -u main.py) > "$LOG_DIR/logs_reflection_api.log" 2>&1 &
-
-# ---------- 4. 调度器与前端 ----------
-echo -e "${GREEN}[8/10] orchestrator 调度中心 :${ORCHESTRATOR_PORT}${NC}"
-(cd "$SCRIPT_DIR/orchestrator" && python -u -m uvicorn orchestrator:app --host 127.0.0.1 --port "$ORCHESTRATOR_PORT") > "$LOG_DIR/logs_orchestrator.log" 2>&1 &
-
-echo -e "${GREEN}[9/10] website 前端 :${FRONTEND_PORT}${NC}"
-(cd "$SCRIPT_DIR/website" && PORT="$FRONTEND_PORT" npm start) > "$LOG_DIR/logs_frontend.log" 2>&1 &
-
-echo -e "${GREEN}[10/10] 全部已在后台启动${NC}"
-sleep 2
-
-check_health() {
-  local name="$1"
-  local url="$2"
-  if command -v curl >/dev/null 2>&1; then
-    if curl -fsS --max-time 3 "$url" >/dev/null 2>&1; then
-      echo -e "${GREEN}[HEALTH] ${name} OK${NC}"
-    else
-      echo -e "${YELLOW}[HEALTH] ${name} FAIL -> ${url}${NC}"
-    fi
+port_in_use() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1
+  elif command -v ss >/dev/null 2>&1; then
+    ss -ltn "sport = :$port" | tail -n +2 | grep -q .
   else
-    echo -e "${YELLOW}[HEALTH] 未检测到 curl，跳过健康检查${NC}"
+    return 1
   fi
 }
 
-check_health "pdf_api" "http://127.0.0.1:5000/api/health"
-check_health "pdf_to_md" "http://127.0.0.1:8002/health"
-check_health "audit_citation" "http://127.0.0.1:8005/health"
-check_health "audit_experiment" "http://127.0.0.1:8006/health"
-check_health "audit_format" "http://127.0.0.1:8007/health"
-check_health "audit_logic" "http://127.0.0.1:8008/health"
-check_health "audit_reflection" "http://127.0.0.1:8009/health"
-check_health "orchestrator" "http://127.0.0.1:${ORCHESTRATOR_PORT}/health"
+start_service() {
+  local name="$1" port="$2" health_url="$3" cwd="$4" logfile="$5"
+  shift 5
+  if healthy "$health_url"; then
+    echo "[reuse] $name is healthy on port $port"
+    return 0
+  fi
+  if port_in_use "$port"; then
+    echo "[error] port $port is occupied but $name is not healthy; no process was stopped" >&2
+    return 1
+  fi
+  echo "[start] $name on port $port"
+  (
+    cd "$cwd"
+    exec "$@"
+  ) >"$LOG_DIR/${logfile}.stdout.log" 2>"$LOG_DIR/${logfile}.stderr.log" &
+  local pid=$!
+  printf '%s\t%s\t%s\n' "$name" "$pid" "$port" >> "$PID_MANIFEST"
+}
 
-echo -e "${BLUE}====================================================${NC}"
-echo -e "${BLUE}前端:     http://localhost:${FRONTEND_PORT}${NC}"
-echo -e "${BLUE}调度器:   http://localhost:${ORCHESTRATOR_PORT}/docs${NC}"
-echo -e "${BLUE}反思API:  http://localhost:8009/docs${NC}"
-echo -e "${YELLOW}日志位于 log/ 目录（log/logs_*.log）${NC}"
-echo -e "${YELLOW}停止进程: 在任务管理器中结束对应 Python/Node，或自行 pkill${NC}"
-echo -e "${BLUE}====================================================${NC}"
+start_service pdf_api 5000 http://127.0.0.1:5000/api/health "$APP_ROOT/pdf_api" pdf_api "$PYTHON_BIN" -u main.py
+start_service pdf_to_md 8002 http://127.0.0.1:8002/health "$APP_ROOT/pdf_to_md" pdf_to_md "$PYTHON_BIN" -u main.py
+start_service audit_citation 8005 http://127.0.0.1:8005/health "$APP_ROOT/audit_citation" audit_citation "$PYTHON_BIN" -u -m uvicorn main:app --host 0.0.0.0 --port 8005
+start_service audit_experiment 8006 http://127.0.0.1:8006/health "$APP_ROOT/audit_experiment" audit_experiment "$PYTHON_BIN" -u group6_api_server.py
+start_service audit_format 8007 http://127.0.0.1:8007/health "$APP_ROOT/audit_format" audit_format "$PYTHON_BIN" -u main.py
+start_service audit_logic 8008 http://127.0.0.1:8008/health "$APP_ROOT/audit_logic" audit_logic "$PYTHON_BIN" -u -m uvicorn src.logic_auditor.main:app --host 0.0.0.0 --port 8008
+start_service audit_reflection 8009 http://127.0.0.1:8009/health "$APP_ROOT/audit_reflection" audit_reflection "$PYTHON_BIN" -u main.py
+start_service orchestrator 7861 http://127.0.0.1:7861/health "$APP_ROOT/orchestrator" orchestrator "$PYTHON_BIN" -u -m uvicorn orchestrator:app --host 127.0.0.1 --port 7861
+
+export PORT="${FRONTEND_PORT:-3000}"
+start_service frontend "$PORT" http://127.0.0.1:"$PORT" "$APP_ROOT/website" frontend npm start
+
+sleep 2
+echo "Frontend: http://localhost:${PORT}"
+echo "PID manifest: $PID_MANIFEST"

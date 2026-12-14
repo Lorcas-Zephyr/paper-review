@@ -2,7 +2,7 @@
 
 ## 简介
 
-基于 **React** 与 **Ant Design** 的论文评阅控制台：支持 PDF 上传与解析链路、测试 Markdown 加载、发起多智能体评审、轮询任务状态、展示各组得分与反思结论，并可配置审计细则、导师对话等选项。
+基于 **React** 与 **Ant Design** 的论文评阅控制台：支持 PDF 上传与解析链路、发起多智能体评审、轮询任务状态、展示各组得分与反思结论，并可配置审计细则、导师对话等选项。
 
 ## 在本系统中的位置
 
@@ -15,7 +15,7 @@
 
 ## 工作流程（用户侧）
 
-1. 用户上传 PDF 或加载测试 Markdown，得到待评阅正文 `paperContent`。
+1. 用户上传 PDF 并完成解析，得到待评阅正文 `paperContent`。
 2. 点击开始评审 → `axios.post` 调度器 `/api/v1/audit`，请求体含 `title`、`content`、`config`（`enable_rules`、`enable_mentor_dialogue` 等）。
 3. 使用返回的 `request_id` 轮询 `/api/v1/task/...`，解析 `aggregated_report`：各 Agent 分数、等级、`reflection` 综合分与 `verdict`。
 4. 界面将综合分映射为四档等级（优秀 / 良好 / 一般 / 较差），优先展示服务端 `verdict` 全文。

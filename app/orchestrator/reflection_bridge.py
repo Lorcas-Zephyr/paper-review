@@ -55,6 +55,13 @@ def build_audit_results_for_reflection(
             groups.append({
                 "group_id": str(gid),
                 "group_name": gname,
+                # Preserve the agent's top-level score separately from the
+                # scores of individual findings. The reflection service uses
+                # this as the paper-level score hint; averaging finding scores
+                # would make a list of low-scored warnings look like a low
+                # quality paper even when the agent's own overall score is high.
+                "group_score": r.get("score"),
+                "group_weight": cfg.get("weight", 1.0),
                 "audit_results": audit_results,
             })
         else:
@@ -72,6 +79,8 @@ def build_audit_results_for_reflection(
             groups.append({
                 "group_id": str(gid),
                 "group_name": gname,
+                "group_score": r.get("score"),
+                "group_weight": cfg.get("weight", 1.0),
                 "audit_results": [item],
             })
     return groups

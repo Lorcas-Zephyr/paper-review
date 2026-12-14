@@ -2,6 +2,7 @@ import json
 import re
 import os
 import sys
+import logging
 from pathlib import Path
 import uvicorn
 from dotenv import load_dotenv
@@ -22,10 +23,12 @@ DEEPSEEK_CONFIG = get_deepseek_config()
 
 # Try to import openai, handle missing dependency gracefully
 try:
-    from openai import OpenAI
+    from openai import OpenAI, AuthenticationError
 except ImportError:
     print("错误: 缺少 'openai' 库。请运行 'pip install openai' 安装。")
     sys.exit(1)
+
+logger = logging.getLogger(__name__)
 
 try:
     import psycopg2
@@ -447,9 +450,13 @@ class ExperimentDataAgent:
             check_result["details"]["response_time_ms"] = round((end_time - start_time) * 1000, 2)
             check_result["details"]["model_available"] = True
 
-        except Exception as e:
+        except AuthenticationError:
             check_result["status"] = "unhealthy"
-            check_result["error"] = f"AI服务连接失败: {str(e)}"
+            check_result["error"] = "模型服务认证失败，请检查 DEEPSEEK_API_KEY。"
+            check_result["details"]["ping_response"] = "failed"
+        except Exception:
+            check_result["status"] = "unhealthy"
+            check_result["error"] = "模型服务不可用，请检查连接与模型配置。"
             check_result["details"]["ping_response"] = "failed"
 
         return check_result
@@ -468,21 +475,9 @@ class ExperimentDataAgent:
         engine_results = self._run_rule_engine(content, structured_rules or [])
 
         if not self.client:
-            if engine_results:
-                return AuditResponse(group_id=6, audit_results=engine_results)
-            return AuditResponse(
-                group_id=6,
-                audit_results=[
-                    AuditResultItem(
-                        id="sys-err",
-                        point="System",
-                        score=0,
-                        level="Critical",
-                        description="AI Client未初始化，无法执行审计。",
-                        evidence_quote="N/A",
-                        suggestion="检查API Key配置。",
-                    )
-                ],
+            raise HTTPException(
+                status_code=503,
+                detail="未配置模型服务，请设置 DEEPSEEK_API_KEY 后重启实验审计服务。",
             )
 
         merged_knowledge = STATISTICAL_KNOWLEDGE_BASE
@@ -547,9 +542,20 @@ class ExperimentDataAgent:
             merged = self._merge_audit_results(engine_results, llm_response.audit_results)
             return AuditResponse(group_id=6, audit_results=merged)
 
-        except Exception as e:
-            print(f"❌ Error: {e}")
-            return AuditResponse(group_id=6, audit_results=engine_results)
+        except AuthenticationError as exc:
+            # Keep credentials/provider bodies out of both logs and paper findings.
+            # ASCII logging also remains safe on Windows GBK redirected streams.
+            logger.error("Experiment model authentication failed")
+            raise HTTPException(
+                status_code=502,
+                detail="模型服务认证失败，请更新 DEEPSEEK_API_KEY 后重启实验审计服务。",
+            ) from exc
+        except Exception as exc:
+            logger.error("Experiment model call failed (%s)", type(exc).__name__)
+            raise HTTPException(
+                status_code=502,
+                detail="实验审计模型调用失败，请检查模型服务连接与配置后重试。",
+            ) from exc
 
     def _run_rule_engine(self, content: str, rules: List[Dict[str, Any]]) -> List[AuditResultItem]:
         if not content or not rules:

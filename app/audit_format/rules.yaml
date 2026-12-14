@@ -36,7 +36,7 @@ punctuation_check:
 
 # 4. 引用格式语义规则
 citation_check:
-  style: "IEEE"                    # 目标引用风格: "IEEE" (如 [1]) / "APA" (如 (Wang, 2023)) / "AUTO"
+  style: "AUTO"                    # 自动识别；仅在明确要求时配置 IEEE / APA
   check_reference_matching: true   # 是否校验正文引用与参考文献列表的匹配性
   allow_mixed_styles: false
   enforce_style: true

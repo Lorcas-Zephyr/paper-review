@@ -1,21 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Upload, Button, Card, Progress, Row, Col, Spin, Alert, message, Modal, Steps, Tag, Tooltip, List, Typography, Switch } from 'antd';
+import { message as antdMessage } from 'antd';
 import {
-  UploadOutlined, FilePdfOutlined, PlayCircleOutlined, ReloadOutlined,
-  CloudUploadOutlined, CheckCircleOutlined,
   ExperimentOutlined, FormatPainterOutlined,
-  BookOutlined, ApartmentOutlined, EyeOutlined,
-  FileTextOutlined, LineChartOutlined, DownloadOutlined,
-  QuestionCircleOutlined, SendOutlined, ThunderboltOutlined
+  BookOutlined, ApartmentOutlined
 } from '@ant-design/icons';
 import axios from 'axios';
-import './App.css';
+import ReviewWorkspace from './ReviewWorkspace';
 import { getApiUrls } from './apiConfig';
-
-// 解构出 Dragger
-const { Dragger } = Upload;
-const { Step } = Steps;
-const { Paragraph } = Typography;
 
 // API 基址：开发环境走 src/setupProxy.js 同源代理，避免 https 页面请求 http 后端被拦截
 const {
@@ -29,10 +20,8 @@ const {
   LOGIC_AGENT_API_URL,
 } = getApiUrls();
 
-/** 构建产物位于 public/md_test/，开发时由 dev server 提供 */
-const TEST_MD_URL = '/md_test/sample.md';
-
 const App = () => {
+  const [message, messageContextHolder] = antdMessage.useMessage();
   const [paperContent, setPaperContent] = useState('');
   const [reviewResults, setReviewResults] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -54,13 +43,8 @@ const App = () => {
   const [taskStatus, setTaskStatus] = useState(null);
   const [auditStatus, setAuditStatus] = useState('idle');
   const [auditSteps, setAuditSteps] = useState([]);
-  const [showAuditDetails, setShowAuditDetails] = useState(false);
   const [auditProgress, setAuditProgress] = useState(0);
   const [selectedFile, setSelectedFile] = useState(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
-  const [isTestMode, setIsTestMode] = useState(false);
-  const [testLoadLoading, setTestLoadLoading] = useState(false);
   const [reportDownloadLoading, setReportDownloadLoading] = useState(false);
   /** 是否在反思阶段整合审计问题，生成针对论文原文的导师评语 */
   const [enableMentorDialogue, setEnableMentorDialogue] = useState(true);
@@ -100,19 +84,6 @@ const App = () => {
       groupId: 6,
       weight: 1.0
     }
-  };
-
-  // 审计级别颜色映射
-  const levelColors = {
-    'Critical': '#ff4d4f', // 红色
-    'Major': '#faad14', // 橙黄色
-    'Warning': '#faad14',
-    'Minor': '#1890ff', // 蓝色
-    'Info': '#1890ff',
-    'Pass': '#52c41a',
-    'Failed': '#ff4d4f',
-    'HIGH': '#722ed1',
-    'Unknown': '#d9d9d9'
   };
 
   /** 与 orchestrator.agent_endpoints 顺序一致，保证矩阵始终展示 4 个审计组（含失败项） */
@@ -155,12 +126,16 @@ const App = () => {
         });
 
         if (response.status === 200) {
+          const reportedUnhealthy = response.data?.status === 'unhealthy';
+          const failedComponent = Object.values(response.data?.components || {})
+            .find((component) => component?.status === 'unhealthy');
           setApiStatus(prev => ({
             ...prev,
             [api.key]: {
-              status: 'healthy',
-              message: `${api.key.toUpperCase()} API正常`,
-              details: response.data
+              status: reportedUnhealthy ? 'unhealthy' : 'healthy',
+              message: reportedUnhealthy ? '服务不可用' : `${api.key.toUpperCase()} API正常`,
+              details: response.data,
+              ...(reportedUnhealthy && { error: failedComponent?.error || response.data.error || '服务不可用' })
             }
           }));
         } else {
@@ -310,7 +285,6 @@ const App = () => {
   // 完整流程：上传 + 转换
   const processPDFFile = async (file) => {
     setSelectedFile(file);
-    setIsTestMode(false);
 
     // 1. 上传PDF到上传API
     const uploadResult = await uploadPDF(file);
@@ -344,30 +318,6 @@ const App = () => {
     return null;
   };
 
-  /** 跳过上传与 PDF→MD，加载 public/md_test 下的假 Markdown，用于调试后续评审链路 */
-  const loadTestMarkdown = async () => {
-    setTestLoadLoading(true);
-    try {
-      const res = await fetch(TEST_MD_URL, { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const text = await res.text();
-      setPaperContent(text);
-      setUploadedFile('md_test_sample.md');
-      setFileSize(new Blob([text]).size);
-      setSelectedFile(null);
-      setIsTestMode(true);
-      setReviewResults(null);
-      message.success('已加载测试 Markdown，可直接点击「开始多智能体协同评审」');
-    } catch (e) {
-      console.error(e);
-      message.error(`加载 ${TEST_MD_URL} 失败，请确认 public/md_test/sample.md 存在`);
-    } finally {
-      setTestLoadLoading(false);
-    }
-  };
-
   const paperTitleFromUploadName = () => {
     const name = uploadedFile || 'paper';
     return name.replace(/\.(pdf|md)$/i, '').trim() || '未命名论文';
@@ -376,7 +326,7 @@ const App = () => {
   // 手动调用智能评阅（调度器）
   const startReview = async () => {
     if (!uploadedFile || !paperContent) {
-      message.warning('请先上传并转换 PDF，或使用「加载测试 Markdown」');
+      message.warning('请先上传并转换 PDF');
       return;
     }
 
@@ -407,7 +357,6 @@ const App = () => {
           title: paperTitleFromUploadName(),
           content: paperContent,
           config: {
-            ...(isTestMode ? { debug_test_md: true } : {}),
             enable_mentor_dialogue: enableMentorDialogue,
             enable_rules: enableAuditRules,
           },
@@ -581,6 +530,34 @@ const App = () => {
     return false;
   };
 
+  // 冲突裁决中有一类仅用于解释审计组关系的内部话术，例如
+  // “两组意见针对不同问题，应分别处理”。它不是论文缺陷，即使旧缓存或
+  // 旧版服务仍把它放进 issue 数组，右侧论文问题列表也必须将其隐藏。
+  const isInternalConflictResolutionText = (text) => {
+    const s = String(text || '');
+    const markers = [
+      '两组意见针对不同问题',
+      '不存在实质冲突',
+      '不构成实质性冲突',
+      '不构成实质冲突',
+      '意见不构成实质性冲突',
+      '意见不构成实质冲突',
+      '并非真正的冲突',
+      '无直接冲突',
+      '两者独立存在',
+      '两者独立',
+      '审计维度不同',
+      '并非对同一事实的矛盾判断',
+      '结论仅针对引用格式',
+      '不涉及术语一致性',
+      '与格式审计组的发现不矛盾',
+      '属于格式规范问题，应予以采纳',
+      '应分别处理',
+      '应分别修正'
+    ];
+    return markers.some((marker) => s.includes(marker));
+  };
+
   // 将反思评估 issues 转为表格/列表行
   const buildReflectionIssueRows = (reflection) => {
     if (!reflection) return [];
@@ -588,6 +565,14 @@ const App = () => {
     const push = (arr, tag) => {
       (arr || []).forEach((issue) => {
         const o = typeof issue === 'object' && issue !== null ? issue : { description: String(issue) };
+        // 右侧只展示论文自身的问题，不展示审计组之间的冲突裁决说明。
+        if (
+          isInternalConflictResolutionText(
+            `${o.description || ''} ${o.evidence || ''} ${o.suggestion || ''}`
+          )
+        ) {
+          return;
+        }
         let cleanTitle = o.description || '';
         cleanTitle = cleanTitle.replace(/^(\[.*?\]\s*)+/, '').trim();
         cleanTitle = stripEmbeddedIssueLevel(cleanTitle);
@@ -801,18 +786,6 @@ const App = () => {
     });
   };
 
-  // 根据组名确定组类型
-  const getGroupTypeFromName = (groupName) => {
-    if (!groupName) return 'logic';
-
-    const nameLower = groupName.toLowerCase();
-    if (nameLower.includes('逻辑')) return 'logic';
-    if (nameLower.includes('实验')) return 'experiment';
-    if (nameLower.includes('格式')) return 'format';
-    if (nameLower.includes('文献')) return 'citation';
-    return 'logic';
-  };
-
   // 获取详细评审信息（按 group_id / 中文组名匹配）
   const getReviewDetails = (aggregatedReport, agentType) => {
     const gid = (g) => {
@@ -856,20 +829,12 @@ const App = () => {
     setAuditStatus('idle');
     setAuditSteps([]);
     setSelectedFile(null);
-    setIsTestMode(false);
 
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current);
     }
 
     message.info('已重置所有状态');
-  };
-
-  // 手动触发文件选择
-  const triggerFileSelect = () => {
-    if (fileInputRef.current) {
-      fileInputRef.current.click();
-    }
   };
 
   // 下载Markdown文件
@@ -914,844 +879,48 @@ const App = () => {
       processPDFFile(file);
       return false;
     },
-    onDrop: (e) => {
-      setIsDragging(false);
-    },
-    onDragEnter: () => {
-      setIsDragging(true);
-    },
-    onDragLeave: () => {
-      setIsDragging(false);
-    }
-  };
-
-  // 渲染审计组状态面板
-  const renderAgentStatusPanel = () => {
-    if (!taskStatus || !taskStatus.progress) return null;
-
-    return (
-      <Card title="审计组执行状态" size="small" className="agent-status-card">
-        <Row gutter={[16, 16]}>
-          {Object.entries(agentConfigs).map(([key, config]) => {
-            const agentTasks = Object.entries(taskStatus.progress || {})
-              .filter(([taskKey]) => taskKey.startsWith(`${key}_agent`))
-              .map(([taskKey, status]) => ({ taskKey, status }));
-
-            const successCount = agentTasks.filter(task => task.status === 'SUCCESS').length;
-            const totalCount = agentTasks.length;
-            const progress = totalCount > 0 ? Math.round((successCount / totalCount) * 100) : 0;
-
-            return (
-              <div key={key} className="agent-card-item">
-                <Card size="small" className="agent-card">
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {config.icon}
-                      <Tooltip title={config.description}>
-                        <span>{config.name}</span>
-                      </Tooltip>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Tag color={
-                        progress === 100 ? 'success' :
-                        progress > 0 ? 'processing' : 'default'
-                      }>
-                        {progress === 100 ? '完成' : `${progress}%`}
-                      </Tag>
-                      <span style={{ fontSize: 12, color: '#999' }}>
-                        {successCount}/{totalCount}
-                      </span>
-                    </div>
-                  </div>
-                  <Progress
-                    percent={progress}
-                    size="small"
-                    strokeColor={progress === 100 ? '#52c41a' : '#1890ff'}
-                    style={{ marginTop: 8 }}
-                  />
-                </Card>
-              </div>
-            );
-          })}
-        </Row>
-      </Card>
-    );
-  };
-
-  // 渲染API状态指示器
-  const renderApiStatus = () => (
-    <div className="api-status">
-      {Object.entries(apiStatus).map(([key, status]) => (
-        <div key={key} className={`api-status-item ${status.status}`}>
-          {key.toUpperCase()}:
-          {status.status === 'healthy' ? '✅' :
-           status.status === 'checking' ? '⏳' : '❌'}
-          {status.message}
-        </div>
-      ))}
-    </div>
-  );
-
-  /**
-   * 主流程进度（与实际上传 / 转换 / 提交 / 轮询状态对齐）
-   * - null: 尚未开始
-   * - 0..4: 当前进行中的步骤索引
-   * - 'done': 已全部完成（含查看结果）
-   * - 'failed_at_submit': 提交调度器失败
-   * - 'failed_at_review': 评审过程失败
-   */
-  const getMainWorkflowPhase = () => {
-    if (reviewResults && auditStatus === 'success') return 'done';
-    if (auditStatus === 'success' && !reviewResults) return 4;
-    if (auditStatus === 'failed') {
-      if (!auditTaskId) return 'failed_at_submit';
-      return 'failed_at_review';
-    }
-    if (auditStatus === 'running' || auditStatus === 'pending') return 3;
-    if (paperContent && (uploadedFile || isTestMode)) return 2;
-    if (converting) return 1;
-    if (loading && selectedFile && !paperContent) return 0;
-    return null;
-  };
-
-  const renderMainWorkflowSteps = () => {
-    const phase = getMainWorkflowPhase();
-    const phases = [
-      { title: '上传PDF', description: '选择并上传文件', icon: <CloudUploadOutlined /> },
-      { title: '转换 Markdown', description: '解析为正文', icon: <FileTextOutlined /> },
-      { title: '提交评审', description: '提交调度器', icon: <SendOutlined /> },
-      { title: '智能评审', description: '多智能体协同', icon: <ThunderboltOutlined /> },
-      { title: '查看结果', description: '评分与反思报告', icon: <EyeOutlined /> },
-    ];
-
-    const items = phases.map((p, i) => {
-      let status = 'wait';
-      if (phase === 'done') {
-        status = 'finish';
-      } else if (phase === 'failed_at_submit') {
-        if (i < 2) status = 'finish';
-        else if (i === 2) status = 'error';
-        else status = 'wait';
-      } else if (phase === 'failed_at_review') {
-        if (i < 3) status = 'finish';
-        else if (i === 3) status = 'error';
-        else status = 'wait';
-      } else if (phase === null) {
-        status = 'wait';
-      } else if (typeof phase === 'number') {
-        if (i < phase) status = 'finish';
-        else if (i === phase) status = 'process';
-        else status = 'wait';
-      }
-      return {
-        title: p.title,
-        description: p.description,
-        icon: p.icon,
-        status,
-      };
-    });
-
-    return (
-      <div className="workflow-steps-wrap">
-        <div className="workflow-steps-inner">
-          <div className="workflow-steps-label">评阅流程</div>
-          <Steps size="small" responsive items={items} className="main-workflow-steps" />
-        </div>
-      </div>
-    );
   };
 
   const reflectionDetailRows = reviewResults?.reflection_review_details ?? [];
-  const hasMentorComments = Boolean(
-    reviewResults?.reflection &&
-      Array.isArray(reviewResults.reflection.mentor_dialogue?.conversation) &&
-      reviewResults.reflection.mentor_dialogue.conversation.length > 0
-  );
-  const critIssues = reflectionDetailRows.filter((x) => x.level === 'Critical');
-  const majorIssues = reflectionDetailRows.filter((x) => x.level === 'Major');
-  const minorIssues = reflectionDetailRows.filter((x) => x.level === 'Minor');
-  const allIssuesOrdered = [...critIssues, ...majorIssues, ...minorIssues];
-
-  const renderReflectionListItem = (item) => (
-    <List.Item>
-      <div>
-        <div style={{ fontWeight: 500 }}>
-          <Tag color={levelColors[item.level] || '#d9d9d9'} style={{ marginRight: 8 }}>{item.level}</Tag>
-          {item.title}
-        </div>
-        {item.location && <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 4 }}>{item.location}</div>}
-        {item.suggestion && <div style={{ marginTop: 4 }}>建议：{item.suggestion}</div>}
-      </div>
-    </List.Item>
-  );
 
   return (
-    <div className="app-container">
-      {/* 顶部导航栏 */}
-      <header className="app-header">
-        <div className="header-main">
-          <h1>硕士论文质量智能评阅系统</h1>
-          <div className="header-subtitle">
-            基于多智能体协同评审架构
-          </div>
-        </div>
-
-        {renderApiStatus()}
-
-        <div className="header-actions">
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={checkApiHealth}
-            size="small"
-            type="text"
-          >
-            检查API
-          </Button>
-          <Button
-            icon={<QuestionCircleOutlined />}
-            onClick={() => setShowHelp(true)}
-            size="small"
-            type="text"
-          >
-            帮助
-          </Button>
-        </div>
-      </header>
-
-      {renderMainWorkflowSteps()}
-
-      <div className="main-content">
-        {/* 左侧栏：论文处理区域 */}
-        <div className="left-panel">
-          <Card
-            size="small"
-            className="debug-test-card"
-            style={{ marginBottom: 16 }}
-            title={
-              <span>
-                <ExperimentOutlined style={{ marginRight: 8, color: '#722ed1' }} />
-                调试：跳过 PDF / 转 MD
-              </span>
-            }
-          >
-            <p style={{ marginBottom: 12, color: '#595959', fontSize: 13 }}>
-              从 <code>public/md_test/sample.md</code> 读取假论文正文，不经过上传与解析服务，便于单独调试调度器、四 Agent 与反思评估。
-            </p>
-            <Button
-              type="dashed"
-              block
-              icon={<ExperimentOutlined />}
-              loading={testLoadLoading}
-              onClick={loadTestMarkdown}
-            >
-              加载测试 Markdown（md_test）
-            </Button>
-            {isTestMode && (
-              <div style={{ marginTop: 10 }}>
-                <Tag color="purple">测试模式</Tag>
-                <span style={{ marginLeft: 8, fontSize: 12, color: '#8c8c8c' }}>
-                  可直接点下方「开始多智能体协同评审」
-                </span>
-              </div>
-            )}
-          </Card>
-
-          <Card
-            title={
-              <div className="card-title">
-                <FilePdfOutlined /> 论文上传与转换
-              </div>
-            }
-            className="paper-card"
-            extra={
-              <div className="card-extra">
-                {uploadedFile && (
-                  <Button
-                    size="small"
-                    onClick={downloadMarkdown}
-                    icon={<DownloadOutlined />}
-                  >
-                    下载Markdown
-                  </Button>
-                )}
-              </div>
-            }
-          >
-            {!uploadedFile ? (
-              <div className="upload-section">
-                <Dragger {...uploadProps} className={`upload-dragger ${isDragging ? 'dragging' : ''}`}>
-                  <p className="ant-upload-drag-icon">
-                    <CloudUploadOutlined />
-                  </p>
-                  <p className="ant-upload-text">点击或拖拽论文文件 (PDF)</p>
-                  <p className="ant-upload-hint">支持单个文件上传，最大200MB</p>
-                  <p className="ant-upload-hint">文件将自动转换为Markdown格式</p>
-                </Dragger>
-
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  accept=".pdf"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files[0]) {
-                      processPDFFile(e.target.files[0]);
-                    }
-                  }}
-                />
-
-                <div style={{ textAlign: 'center', marginTop: 20 }}>
-                  <Button
-                    type="dashed"
-                    icon={<UploadOutlined />}
-                    onClick={triggerFileSelect}
-                    size="large"
-                  >
-                    选择PDF文件
-                  </Button>
-                </div>
-
-                {selectedFile && (
-                  <div style={{ marginTop: 20, padding: 10, background: '#f6ffed', borderRadius: 6 }}>
-                    <FilePdfOutlined style={{ marginRight: 8 }} />
-                    {selectedFile.name} ({(selectedFile.size / 1024 / 1024).toFixed(2)} MB)
-                    {loading && <Spin size="small" style={{ marginLeft: 10 }} />}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="paper-content">
-                <div className="file-header">
-                  <div className="file-info">
-                    <FilePdfOutlined />
-                    <span className="filename">{uploadedFile}</span>
-                    <span className="filesize">({(fileSize / 1024 / 1024).toFixed(2)}MB)</span>
-                  </div>
-                  <div className="file-actions">
-                    <Button
-                      size="small"
-                      onClick={downloadMarkdown}
-                      icon={<FileTextOutlined />}
-                    >
-                      下载Markdown
-                    </Button>
-                    <Button
-                      size="small"
-                      onClick={resetState}
-                      danger
-                      icon={<ReloadOutlined />}
-                    >
-                      重置
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="markdown-container">
-                  {(loading || converting) ? (
-                    <div className="converting-overlay">
-                      <Spin
-                        size="large"
-                        tip={loading ? "上传中..." : converting ? "转换中..." : "处理中..."}
-                      />
-                      <Progress
-                        percent={reviewProgress}
-                        status="active"
-                        strokeColor="#1890ff"
-                        style={{ width: '60%', marginTop: 20 }}
-                      />
-                    </div>
-                  ) : paperContent ? (
-                    <div className="markdown-content">
-                      <h3>Markdown预览（前1000字符）</h3>
-                      <div className="markdown-preview">
-                        {paperContent.substring(0, 1000)}
-                        {paperContent.length > 1000 && '...'}
-                      </div>
-                      <div style={{ marginTop: 10, fontSize: 12, color: '#666' }}>
-                        总字符数: {paperContent.length} | 总行数: {paperContent.split('\n').length}
-                      </div>
-                    </div>
-                  ) : (
-                    <Alert
-                      message="等待转换结果"
-                      description="PDF文件已上传，正在等待转换处理..."
-                      type="info"
-                      showIcon
-                    />
-                  )}
-                </div>
-              </div>
-            )}
-          </Card>
-
-          {/* 控制按钮区 */}
-          {uploadedFile && paperContent && (
-            <div className="control-buttons">
-              <div
-                style={{
-                  marginBottom: 12,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                }}
-              >
-                <Tooltip title="开启后将整合各审计组发现，生成直接评价论文原文并给出修改路径的导师评语">
-                  <span style={{ color: '#595959', fontSize: 14 }}>
-                    <span style={{ marginRight: 8 }}>生成导师评语</span>
-                    <Switch
-                      checked={enableMentorDialogue}
-                      onChange={setEnableMentorDialogue}
-                      disabled={loading}
-                      checkedChildren="开"
-                      unCheckedChildren="关"
-                    />
-                  </span>
-                </Tooltip>
-                <Tooltip title="关闭时四组均不跑数据库/YAML 等细则：格式保留布局与限块 LLM；逻辑仅输出命题图速览；实验仅大模型；文献仅引用形态速览">
-                  <span style={{ color: '#595959', fontSize: 14 }}>
-                    <span style={{ marginRight: 8 }}>审计细则</span>
-                    <Switch
-                      checked={enableAuditRules}
-                      onChange={setEnableAuditRules}
-                      disabled={loading}
-                      checkedChildren="开"
-                      unCheckedChildren="关"
-                    />
-                  </span>
-                </Tooltip>
-              </div>
-              <Button
-                type="primary"
-                icon={<PlayCircleOutlined />}
-                onClick={startReview}
-                loading={loading && auditStatus !== 'idle'}
-                disabled={loading || !paperContent}
-                className="review-button"
-                size="large"
-                block
-              >
-                {loading ? `评审中... ${reviewProgress}%` : '开始多智能体协同评审'}
-              </Button>
-
-              {/* 审计进度步骤 */}
-              {auditStatus !== 'idle' && auditSteps.length > 0 && (
-                <Card size="small" className="audit-steps-card" style={{ marginTop: 16 }}>
-                  <Steps current={auditSteps.findIndex(s => s.status === 'process')} size="small">
-                    {auditSteps.map((step, index) => (
-                      <Step
-                        key={index}
-                        title={step.title}
-                        description={step.description}
-                        status={step.status}
-                      />
-                    ))}
-                  </Steps>
-                  <Progress
-                    percent={auditProgress}
-                    status={auditStatus === 'success' ? 'success' :
-                           auditStatus === 'failed' ? 'exception' : 'active'}
-                    style={{ marginTop: 16 }}
-                  />
-                </Card>
-              )}
-
-              <div className="secondary-buttons" style={{ marginTop: 16 }}>
-                <Row gutter={8}>
-                  <Col span={12}>
-                    <Button
-                      onClick={resetState}
-                      disabled={loading}
-                      icon={<ReloadOutlined />}
-                      block
-                    >
-                      重置
-                    </Button>
-                  </Col>
-                  <Col span={12}>
-                    <Button
-                      onClick={() => setShowAuditDetails(!showAuditDetails)}
-                      icon={<EyeOutlined />}
-                      block
-                    >
-                      {showAuditDetails ? '隐藏详情' : '状态详情'}
-                    </Button>
-                  </Col>
-                </Row>
-              </div>
-            </div>
-          )}
-
-          {/* 审计组状态详情 */}
-          {showAuditDetails && taskStatus && renderAgentStatusPanel()}
-        </div>
-
-        {/* 右侧栏：评阅结果与评分 */}
-        <div className="right-panel">
-          {reviewResults ? (
-
-            <>
-              {/* <Card title="论文信息" style={{ marginBottom: 20 }}>
-                <Descriptions column={2}>
-                  <Descriptions.Item label="论文ID">
-                    <Tag color="blue">{reviewResults.paper_id}</Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label="论文标题">
-                    {reviewResults.paper_title}
-                  </Descriptions.Item>
-                  <Descriptions.Item label="综合评分">
-                    {reviewResults.overall_score} 分
-                  </Descriptions.Item>
-                  <Descriptions.Item label="处理时间">
-                    {new Date(reviewResults.generated_at).toLocaleString()}
-                  </Descriptions.Item>
-                </Descriptions>
-              </Card> */}
-              {/* 综合评分展示区 */}
-              <Card title="综合质量评分" className="score-card">
-                <div className="score-display">
-                  <div className="score-value">{reviewResults.overall_score}</div>
-                  <div className="score-grade">
-                    <Tag color={
-                      reviewResults.overall_score >= 80 ? 'success' :
-                      reviewResults.overall_score >= 60 ? 'warning' : 'error'
-                    }>
-                      {reviewResults.grade}
-                    </Tag>
-                  </div>
-                  <div className="score-conclusion">{reviewResults.conclusion}</div>
-                  {reviewResults.verdict && (
-                    <div style={{ marginTop: 12, textAlign: 'left', color: '#595959', fontSize: 14 }}>
-                      <strong>反思评估结论：</strong>
-                      {reviewResults.verdict}
-                    </div>
-                  )}
-                </div>
-                <Progress
-                  percent={reviewResults.overall_score}
-                  status="active"
-                  strokeColor={{
-                    '0%': '#108ee9',
-                    '100%': '#87d068',
-                  }}
-                />
-
-                {/* 审计组评分概览 */}
-                {reviewResults.group_results && reviewResults.group_results.length > 0 && (
-                  <div style={{ marginTop: 20 }}>
-                    <h4>审计组评分详情</h4>
-                    <div className="review-groups">
-                      {reviewResults.group_results.map((group, index) => {
-                        const groupType = getGroupTypeFromName(group.group_name);
-                        const config = agentConfigs[groupType] || {};
-                        return (
-                          <div key={index} className="group-card">
-                            <Card size="small">
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                  {config.icon || <CheckCircleOutlined />}
-                                  <span>{config.name || group.group_name}</span>
-                                </div>
-                                <div>
-                                  {group.audit_results?.[0]?.level && (
-                                    <Tag color={levelColors[group.audit_results[0].level] || '#d9d9d9'}>
-                                      {group.audit_results[0].level}
-                                    </Tag>
-                                  )}
-                                  <span style={{ marginLeft: 8, fontWeight: 600 }}>
-                                    {group.audit_results?.[0]?.score || 0}分
-                                  </span>
-                                </div>
-                              </div>
-                            </Card>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </Card>
-
-              {/* 智能体评阅矩阵 */}
-              <Card title="智能体评阅矩阵" className="review-matrix">
-                <div className="review-items">
-                  {reviewResults.review_items.map((item, index) => (
-                    <div key={index} className={`review-item ${item.status.toLowerCase()}`}>
-                      <div className="review-header">
-                        <span className="review-title">
-                          {agentConfigs[item.category]?.icon || <CheckCircleOutlined />}
-                          {item.title}
-                        </span>
-                        <span className={`review-score ${item.status.toLowerCase()}`}>
-                          {item.score}分 / {item.status}
-                        </span>
-                      </div>
-                      <div className="review-desc">{item.description}</div>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            </>
-          ) : (
-            /* 等待评审状态 */
-            <Card title="等待评审" className="waiting-card">
-              <div className="waiting-content">
-                {uploadedFile ? (
-                  paperContent ? (
-                    <div className="ready-for-review">
-                      <Alert
-                        message="文件准备就绪"
-                        description={
-                          <div>
-                            {isTestMode ? (
-                              <>
-                                <p><ExperimentOutlined style={{ color: '#722ed1' }} /> 已加载 <code>md_test</code> 测试正文（未走上传/转 MD）</p>
-                                <p><FileTextOutlined /> 虚拟文件名: {uploadedFile}</p>
-                              </>
-                            ) : (
-                              <p><CheckCircleOutlined style={{ color: '#52c41a' }} /> PDF文件已上传并成功转换为Markdown</p>
-                            )}
-                            {!isTestMode && (
-                              <>
-                                <p><FilePdfOutlined /> 文件名: {uploadedFile}</p>
-                                <p><LineChartOutlined /> 文件大小: {(fileSize / 1024 / 1024).toFixed(2)}MB</p>
-                              </>
-                            )}
-                            <p><FileTextOutlined /> 正文字符数: {paperContent.length}</p>
-                            <p style={{ marginTop: 20, fontWeight: 500 }}>
-                              <PlayCircleOutlined style={{ color: '#1890ff' }} /> 点击「开始多智能体协同评审」启动完整评审流程
-                            </p>
-                          </div>
-                        }
-                        type="success"
-                        showIcon
-                      />
-
-                      <div className="quick-stats" style={{ marginTop: 20 }}>
-                        {[
-                          ...(isTestMode ? [] : [{ label: '文件大小 (MB)', value: (fileSize / 1024 / 1024).toFixed(2) }]),
-                          { label: '字符数', value: paperContent.length },
-                          { label: '行数', value: paperContent.split('\n').length }
-                        ].map((stat, index) => (
-                          <div className="stat-item" key={index}>
-                            <div className="stat-value">{stat.value}</div>
-                            <div className="stat-label">{stat.label}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="converting-state">
-                      {converting ? (
-                        <div className="converting-in-progress">
-                          <Spin size="large" tip="正在转换PDF文件..." />
-                          <Progress
-                            percent={reviewProgress}
-                            status="active"
-                            strokeColor="#1890ff"
-                            style={{ width: '80%', marginTop: 20 }}
-                          />
-                        </div>
-                      ) : (
-                        <Alert
-                          message="等待转换完成"
-                          description="PDF文件已上传，正在等待转换处理..."
-                          type="info"
-                          showIcon
-                        />
-                      )}
-                    </div>
-                  )
-                ) : (
-                  <div className="no-file-state">
-                    <div className="upload-prompt">
-                      <CloudUploadOutlined style={{ fontSize: 48, color: '#1890ff', marginBottom: 20 }} />
-                      <h3>请上传PDF论文文件</h3>
-                      <p>点击上方区域或手动选择PDF文件开始处理</p>
-                      <p>系统将自动转换为Markdown格式并进行多智能体协同评审</p>
-                    </div>
-                  </div>
-                )}
-
-                {/* 全局加载状态 */}
-                {(loading || converting) && (
-                  <div className="loading-overlay">
-                    <Spin size="large" />
-                    <div className="loading-text">
-                      {loading ? '处理中...' : converting ? '转换中...' : '处理中...'}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </Card>
-          )}
-        </div>
-      </div>
-
-      {/* 反思评估报告：全宽独立区块，左/右两栏与上方「论文区 | 评分区」并列占满视口宽度 */}
-      {reviewResults?.reflection && (
-        <div className="reflection-report-section">
-          <Card
-            title="反思评估报告"
-            className="reflection-report-card"
-            extra={
-              reviewResults.paper_id ? (
-                <Button
-                  type="primary"
-                  ghost
-                  icon={<DownloadOutlined />}
-                  loading={reportDownloadLoading}
-                  onClick={downloadReflectionReport}
-                >
-                  下载评估报告
-                </Button>
-              ) : null
-            }
-          >
-            {reviewResults.needs_human_review && (
-              <Alert
-                type="warning"
-                showIcon
-                message="建议人工复核"
-                description={reviewResults.human_review_reason || '系统标记需人工复核'}
-                style={{ marginBottom: 16 }}
-              />
-            )}
-            {!hasMentorComments && reflectionDetailRows.length === 0 ? (
-              <Alert type="info" showIcon message="本轮反思评估未产生分级问题条目（或均为空）" />
-            ) : (
-              <Row gutter={[16, 16]}>
-                {hasMentorComments ? (
-                  <>
-                    <Col xs={24} lg={12}>
-                      <Card size="small" title="导师对论文的评语" className="mentor-dialogue-card">
-                        {reviewResults.reflection.mentor_dialogue.conversation.map((turn, idx) => (
-                          <Paragraph key={idx} style={{ whiteSpace: 'pre-wrap', marginBottom: 12 }}>
-                            {(turn.role === 'mentor' ? '导师：' : `${turn.role || '导师'}：`)}
-                            {turn.content}
-                          </Paragraph>
-                        ))}
-                      </Card>
-                    </Col>
-                    <Col xs={24} lg={12}>
-                      <Card size="small" title="问题列表">
-                        {allIssuesOrdered.length > 0 ? (
-                          <List
-                            size="small"
-                            dataSource={allIssuesOrdered}
-                            renderItem={renderReflectionListItem}
-                            locale={{ emptyText: '暂无问题' }}
-                          />
-                        ) : (
-                          <Alert type="info" showIcon message="暂无问题条目" />
-                        )}
-                      </Card>
-                    </Col>
-                  </>
-                ) : (
-                  <>
-                    <Col xs={24} lg={12}>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                        <Card size="small" title="严重问题">
-                          {critIssues.length > 0 ? (
-                            <List
-                              size="small"
-                              dataSource={critIssues}
-                              renderItem={renderReflectionListItem}
-                              locale={{ emptyText: '暂无' }}
-                            />
-                          ) : (
-                            <Alert type="info" showIcon message="暂无严重问题" />
-                          )}
-                        </Card>
-                        <Card size="small" title="主要问题">
-                          {majorIssues.length > 0 ? (
-                            <List
-                              size="small"
-                              dataSource={majorIssues}
-                              renderItem={renderReflectionListItem}
-                              locale={{ emptyText: '暂无' }}
-                            />
-                          ) : (
-                            <Alert type="info" showIcon message="暂无主要问题" />
-                          )}
-                        </Card>
-                      </div>
-                    </Col>
-                    <Col xs={24} lg={12}>
-                      <Card size="small" title="次要问题">
-                        {minorIssues.length > 0 ? (
-                          <List
-                            size="small"
-                            dataSource={minorIssues}
-                            renderItem={renderReflectionListItem}
-                            locale={{ emptyText: '暂无' }}
-                          />
-                        ) : (
-                          <Alert type="info" showIcon message="暂无次要问题" />
-                        )}
-                      </Card>
-                    </Col>
-                  </>
-                )}
-              </Row>
-            )}
-          </Card>
-        </div>
-      )}
-
-      {/* 帮助模态框 */}
-      <Modal
-        title="系统使用帮助"
-        open={showHelp}
-        onCancel={() => setShowHelp(false)}
-        footer={[
-          <Button key="close" onClick={() => setShowHelp(false)}>
-            关闭
-          </Button>
-        ]}
-        width={700}
-      >
-        <div className="help-content">
-          <h3>系统架构</h3>
-          <p>本系统采用调度器协调四个智能体进行论文评审：</p>
-          <ul>
-            <li><strong>逻辑审计组</strong>: 检查逻辑一致性、矛盾点、论证链条完整性</li>
-            <li><strong>实验数据审计组</strong>: 检查实验设计、数据显著性、结果可复现性</li>
-            <li><strong>格式审计组</strong>: 检查论文格式、图表编号、参考文献格式</li>
-            <li><strong>文献审计组</strong>: 检查参考文献真实性、相关性、时效性</li>
-          </ul>
-
-          <h3>使用流程</h3>
-          <ol>
-            <li>上传硕士论文PDF文件（最大200MB）</li>
-            <li>系统自动将PDF转换为Markdown格式</li>
-            <li>提交到调度器，开始多智能体协同评审</li>
-            <li>查看各审计组评分和详细评审意见</li>
-            <li>下载完整的评审报告</li>
-          </ol>
-
-          <h3>API服务</h3>
-          <ul>
-            <li>PDF上传API: http://localhost:5000</li>
-            <li>PDF转Markdown API: http://localhost:8002</li>
-            <li>调度器(Orchestrator): http://localhost:7861</li>
-            <li>反思评估独立服务（健康检查）: http://localhost:8009</li>
-            <li>四审计 Agent: 文献8005 / 实验8006 / 格式8007 / 逻辑8008</li>
-            <li>前端应用: http://localhost:3000（开发环境也可用 https://localhost:3000）</li>
-          </ul>
-          <h3>开发环境说明</h3>
-          <p>
-            使用 <strong>https://localhost:3000</strong> 时，浏览器会拦截页面去请求 <strong>http://localhost:7861</strong>（混合内容）。
-            本项目在开发模式下通过 <code>src/setupProxy.js</code> 将请求代理到各后端，前端实际访问的是同源路径（如 <code>/proxy/orchestrator</code>），无需改后端 CORS。
-          </p>
-          <p>
-            若仍出现「提交失败」或 <code>ERR_CONNECTION_REFUSED</code>，请先在本机启动调度器：<code>cd orchestrator &amp;&amp; python orchestrator.py</code>，并用 <code>start.sh</code> 或分别启动各服务。
-          </p>
-        </div>
-      </Modal>
-    </div>
+    <>
+    {messageContextHolder}
+    <ReviewWorkspace
+      apiStatus={apiStatus}
+      auditStatus={auditStatus}
+      auditProgress={auditProgress}
+      auditSteps={auditSteps}
+      paperContent={paperContent}
+      uploadedFile={uploadedFile}
+      selectedFile={selectedFile}
+      fileSize={fileSize}
+      reviewProgress={reviewProgress}
+      loading={loading}
+      converting={converting}
+      auditTaskId={auditTaskId}
+      taskStatus={taskStatus}
+      reviewResults={reviewResults}
+      issues={reflectionDetailRows}
+      enableMentorDialogue={enableMentorDialogue}
+      enableAuditRules={enableAuditRules}
+      uploadProps={uploadProps}
+      fileInputRef={fileInputRef}
+      onFileSelect={(event) => {
+        const file = event.target.files?.[0];
+        if (file) uploadProps.beforeUpload(file);
+        event.target.value = '';
+      }}
+      onStartReview={startReview}
+      onReset={resetState}
+      onDownloadMarkdown={downloadMarkdown}
+      onDownloadReport={downloadReflectionReport}
+      onCheckHealth={checkApiHealth}
+      onMentorChange={setEnableMentorDialogue}
+      onRulesChange={setEnableAuditRules}
+      reportDownloadLoading={reportDownloadLoading}
+    />
+    </>
   );
 };
 

@@ -3,6 +3,7 @@ Markdown报告生成模块
 生成符合导师审阅习惯的评审报告
 """
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -62,45 +63,76 @@ class MarkdownReportGenerator:
         self,
         paper_id: str,
         paper_title: str,
-        result: Dict[str, Any]
+        result: Dict[str, Any],
     ) -> str:
-        """构建报告内容"""
-        lines = []
-
-        # 标题和基本信息
-        lines.extend(self._build_header(paper_id, paper_title, result))
-
-        # 执行摘要
-        lines.extend(self._build_executive_summary(result))
-
-        # 评审结果详情
-        lines.extend(self._build_audit_details(result))
-
-        # 冲突裁决说明
-        lines.extend(self._build_conflict_resolution(result))
-
-        # 证据验证结果
-        lines.extend(self._build_evidence_validation(result))
-
-        # 问题分级列表
-        lines.extend(self._build_issues_by_level(result))
-
-        # 导师指导意见
+        """The public report deliberately exposes only three author-facing sections."""
+        lines = ["# 论文评审报告", ""]
+        lines.extend(self._build_basic_info(paper_id, paper_title, result))
         lines.extend(self._build_mentor_dialogue(result))
+        lines.extend(self._build_issues_by_level(result))
+        return "\n".join(lines).rstrip() + "\n"
 
-        # 人工复核建议
-        lines.extend(self._build_human_review_section(result))
+    def _build_basic_info(
+        self, paper_id: str, paper_title: str, result: Dict[str, Any]
+    ) -> List[str]:
+        score = result.get("final_score")
+        score_text = f"{score:.1f} / 100" if isinstance(score, (int, float)) else "未提供"
+        return [
+            "## 一、基本信息", "",
+            f"**论文编号**: {paper_id}",
+            f"**论文标题**: {paper_title}",
+            f"**评审日期**: {datetime.now().strftime('%Y年%m月%d日')}",
+            f"**综合评分**: {score_text}", "",
+        ]
 
-        # 最终建议
-        lines.extend(self._build_final_recommendation(result))
+    @staticmethod
+    def format_download(content: str, paper_id: str = "") -> str:
+        """Project saved legacy reports onto the public format without rewriting them.
 
-        # 附录
-        lines.extend(self._build_appendix(result))
+        Legacy files may contain internal mechanisms and appendices. Only named
+        author-facing sections are allowed through; the original review date,
+        prose paragraphs and available paper issues are preserved.
+        """
+        text = content.replace("\r\n", "\n").replace("\r", "\n")
+        sections: Dict[str, str] = {}
+        headings = list(re.finditer(r"(?m)^## ([^\n]+)$", text))
+        for index, match in enumerate(headings):
+            name = re.sub(r"^[一二三四五六七八九十\d]+[、.．][ \t]*", "", match[1]).strip()
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+            sections[name] = text[match.end():end].strip()
 
-        # 页脚
-        lines.extend(self._build_footer())
+        fields: Dict[str, str] = {}
+        # Restrict basic info to explicit fields. Do not export the old verdict,
+        # raw agent scores or the unrelated workflow summary.
+        for label in ("论文编号", "论文标题", "评审日期", "综合评分"):
+            found = re.search(r"(?m)^\*\*" + label + r"\*\*[:：][ \t]*([^\n]+)", text)
+            if found:
+                fields[label] = found[1].strip()
+        if "综合评分" not in fields:
+            found = re.search(r"(?m)^#{1,6}[ \t]+综合评分[:：][ \t]*([^\n]+)", text)
+            if found:
+                fields["综合评分"] = found[1].strip()
+        fields.setdefault("论文编号", paper_id or "未记录")
+        fields.setdefault("论文标题", "未记录")
+        fields.setdefault("评审日期", "未记录")
+        fields.setdefault("综合评分", "未提供")
 
-        return "\n".join(lines)
+        mentor = sections.get("导师评语", sections.get("导师指导意见", ""))
+        mentor = re.sub(r"(?m)^\*\*指导教师\*\*[:：][^\n]*\n?", "", mentor)
+        mentor = re.sub(r"(?m)^### 指导对话[ \t]*\n?", "", mentor)
+        mentor = re.sub(r"(?m)^\*\*导师\*\*[:：][ \t]*", "", mentor)
+        mentor = re.sub(r"(?m)^---+[ \t]*$", "", mentor).strip()
+        mentor = mentor or "本次未生成导师评语。"
+
+        issues = sections.get("论文问题清单", sections.get("问题详细列表", ""))
+        issues = re.sub(r"(?m)^-[ \t]*\*\*检测组\*\*[:：][^\n]*\n?", "", issues)
+        issues = re.sub(r"(?m)^###[ \t]+5\.[123][ \t]+", "### ", issues)
+        issues = re.sub(r"(?m)^---+[ \t]*$", "", issues).strip()
+        issues = issues or "本次未提供论文问题清单。"
+        lines = ["# 论文评审报告", "", "## 一、基本信息", ""]
+        lines.extend(f"**{label}**: {fields[label]}" for label in ("论文编号", "论文标题", "评审日期", "综合评分"))
+        lines.extend(["", "## 二、导师评语", "", mentor, "", "## 三、论文问题清单", "", issues])
+        return "\n".join(lines).rstrip() + "\n"
 
     def _build_header(
         self,
@@ -160,10 +192,9 @@ class MarkdownReportGenerator:
             "",
             "### 评审组参与情况",
             "",
-            "本次评审由5个专业审计组共同完成：",
+            "本次评审由4个专业审计组共同完成：",
             "- 格式审计组：论文格式规范性审查",
             "- 逻辑审计组：论证逻辑严密性审查",
-            "- 代码审计组：代码质量与规范性审查",
             "- 实验数据组：实验设计与数据分析审查",
             "- 文献真实性组：参考文献真实性核验",
             "",
@@ -204,7 +235,6 @@ class MarkdownReportGenerator:
             "",
             "各审计组根据其专业重要性被赋予不同权重：",
             "- 逻辑审计组: 1.2 (最高权重)",
-            "- 代码审计组: 1.1",
             "- 实验数据组: 1.1",
             "- 文献真实性组: 1.0",
             "- 格式审计组: 0.8",
@@ -216,71 +246,15 @@ class MarkdownReportGenerator:
         return lines
 
     def _build_conflict_resolution(self, result: Dict[str, Any]) -> List[str]:
-        """构建冲突裁决说明"""
-        metadata = self._get_metadata(result)
-        conflict_resolution = metadata.get("conflict_resolution", {})
-        resolved_issues = conflict_resolution.get("resolved_issues", [])
-
-        lines = [
-            "## 三、冲突裁决与加权投票",
+        """Keep cross-agent arbitration details out of the author-facing report."""
+        return [
+            "## 三、审阅意见综合",
             "",
-            "### 3.1 冲突检测机制",
-            "",
-            "系统采用多维度冲突检测机制：",
-            "1. **分数差异检测**: 当不同审计组对同一问题的评分差异超过20分时触发",
-            "2. **语义冲突检测**: 通过关键词模式匹配检测矛盾性评价（如\"高效\"vs\"低效\"）",
-            "3. **级别冲突检测**: 当不同组对同一审核点给出不同问题级别时触发",
-            "",
-            f"### 3.2 本次评审冲突情况",
-            "",
-            f"**检测到冲突数量**: {len(resolved_issues)} 个",
-            ""
-        ]
-
-        if resolved_issues:
-            lines.append("### 3.3 冲突裁决详情")
-            lines.append("")
-
-            for idx, issue in enumerate(resolved_issues[:5], 1):  # 最多显示5个
-                agent1 = issue.get("agent1_name", "未知")
-                agent2 = issue.get("agent2_name", "未知")
-                conflict_type = issue.get("conflict_type", "未知")
-                final_level = issue.get("final_level", "Info")
-                resolved_comment = issue.get("resolved_comment", "")
-                confidence = issue.get("confidence", 0)
-
-                lines.extend([
-                    f"#### 冲突 {idx}: {agent1} vs {agent2}",
-                    "",
-                    f"- **冲突类型**: {conflict_type}",
-                    f"- **裁决级别**: {final_level}",
-                    f"- **置信度**: {confidence:.2f}",
-                    f"- **裁决意见**: {resolved_comment}",
-                    ""
-                ])
-
-            if len(resolved_issues) > 5:
-                lines.append(f"*（还有 {len(resolved_issues) - 5} 个冲突未在此展示）*")
-                lines.append("")
-
-        else:
-            lines.append("**本次评审未检测到显著冲突，各审计组意见基本一致。**")
-            lines.append("")
-
-        lines.extend([
-            "### 3.4 加权投票机制",
-            "",
-            "当出现冲突时，系统采用以下裁决策略：",
-            "1. **权重加权**: 根据审计组权重计算加权平均分",
-            "2. **LLM裁决**: 调用DeepSeek主考官Agent进行智能裁决",
-            "3. **证据强度**: 优先采信有明确证据支持的意见",
-            "4. **专业优先**: 在专业领域内，该领域审计组意见权重更高",
+            "跨组审阅已在系统内部完成；下方问题分级列表仅展示论文问题与修改建议。",
             "",
             "---",
-            ""
-        ])
-
-        return lines
+            "",
+        ]
 
     def _build_evidence_validation(self, result: Dict[str, Any]) -> List[str]:
         """构建证据验证结果"""
@@ -378,136 +352,40 @@ class MarkdownReportGenerator:
         return lines
 
     def _build_issues_by_level(self, result: Dict[str, Any]) -> List[str]:
-        """构建分级问题列表"""
-        critical_issues = result.get("critical_issues", [])
-        major_issues = result.get("major_issues", [])
-        minor_issues = result.get("minor_issues", [])
-
-        lines = [
-            "## 五、问题详细列表",
-            ""
-        ]
-
-        # 关键问题
-        if critical_issues:
-            lines.extend([
-                "### 5.1 关键问题 (Critical) ⚠️",
-                "",
-                "以下问题严重影响论文质量，必须立即修正：",
-                ""
-            ])
-
-            for idx, issue in enumerate(critical_issues, 1):
-                desc = issue.get("description", "")
-                agents = ", ".join(issue.get("agents", []))
-                evidence = issue.get("evidence", "")
-
-                lines.extend([
-                    f"#### {idx}. {desc}",
-                    "",
-                    f"- **检测组**: {agents}",
-                    f"- **问题根源**: {evidence}",
-                    ""
-                ])
-
-        # 重要问题
-        if major_issues:
-            lines.extend([
-                "### 5.2 重要问题 (Major) ⚡",
-                "",
-                "以下问题需要认真对待并进行修改：",
-                ""
-            ])
-
-            for idx, issue in enumerate(major_issues, 1):
-                desc = issue.get("description", "")
-                agents = ", ".join(issue.get("agents", []))
-
-                lines.extend([
-                    f"#### {idx}. {desc}",
-                    "",
-                    f"- **检测组**: {agents}",
-                    ""
-                ])
-
-        # 次要问题
-        if minor_issues:
-            lines.extend([
-                "### 5.3 次要问题 (Minor) ℹ️",
-                "",
-                "以下问题建议改进以提升论文质量：",
-                ""
-            ])
-
-            for idx, issue in enumerate(minor_issues[:5], 1):  # 最多显示5个
-                desc = issue.get("description", "")
-                lines.append(f"{idx}. {desc}")
-
-            if len(minor_issues) > 5:
-                lines.append(f"\n*（还有 {len(minor_issues) - 5} 个次要问题未在此展示）*")
-
-            lines.append("")
-
-        # 检查是否全部因为缺乏证据被剔除了
-        metadata = self._get_metadata(result)
-        conflict_resolution = metadata.get("conflict_resolution", {})
-        evidence_enforcement = conflict_resolution.get("evidence_enforcement", {})
-        removed_count = evidence_enforcement.get("removed_count", 0)
-
-        if not (critical_issues or major_issues or minor_issues):
-            if removed_count > 0:
-                lines.append(f"**⚠️ 警告：检测到了潜在问题，但因为均未包含有效的原文证据引用，已被防幻觉机制全部剔除（共剔除了 {removed_count} 个问题）。**")
-            else:
-                lines.append("**本次评审未发现显著问题，论文质量良好。**")
-            lines.append("")
-
-        lines.extend([
-            "---",
-            ""
-        ])
-
+        """Export every paper issue, with severity and available author-facing details."""
+        lines = ["## 三、论文问题清单", ""]
+        number = 0
+        for key, label in (
+            ("critical_issues", "严重问题"),
+            ("major_issues", "主要问题"),
+            ("minor_issues", "次要问题"),
+        ):
+            issues = result.get(key) or []
+            if not issues:
+                continue
+            lines.extend([f"### {label}", ""])
+            for issue in issues:
+                number += 1
+                lines.extend([f"#### {number}. {issue.get('description', '')}", ""])
+                for field, title in (("evidence", "依据"), ("suggestion", "修改建议")):
+                    value = str(issue.get(field) or "").strip()
+                    if value and not re.match(r"^(?:级别|等级|得分)[:：]", value):
+                        lines.extend([f"- **{title}**: {value}", ""])
+        if not number:
+            lines.extend(["本次未提供论文问题清单。", ""])
         return lines
 
     def _build_mentor_dialogue(self, result: Dict[str, Any]) -> List[str]:
-        """构建导师指导意见"""
-        mentor_dialogue = result.get("mentor_dialogue")
-
-        lines = [
-            "## 六、导师指导意见",
-            ""
+        """Keep the mentor's paragraphs, not the dialogue engine's metadata."""
+        lines = ["## 二、导师评语", ""]
+        dialogue = result.get("mentor_dialogue") or {}
+        paragraphs = [
+            str(turn.get("content") or "").strip()
+            for turn in dialogue.get("conversation") or []
+            if turn.get("role", "mentor") == "mentor" and str(turn.get("content") or "").strip()
         ]
-
-        if mentor_dialogue:
-            role = mentor_dialogue.get("role", "资深导师")
-            field = mentor_dialogue.get("field", "软件工程")
-            conversation = mentor_dialogue.get("conversation", [])
-
-            lines.extend([
-                f"**指导教师**: {role}（{field}领域）",
-                "",
-                "### 指导对话",
-                ""
-            ])
-
-            for turn in conversation:
-                role = turn.get("role", "mentor")
-                content = turn.get("content", "")
-                # 将role转换为中文显示
-                role_display = "导师" if role == "mentor" else role
-                lines.extend([
-                    f"**{role_display}**: {content}",
-                    ""
-                ])
-
-        else:
-            lines.append("*本次评审未生成导师指导意见。*")
-            lines.append("")
-
-        lines.extend([
-            "---",
-            ""
-        ])
-
+        for paragraph in paragraphs or ["本次未生成导师评语。"]:
+            lines.extend([paragraph, ""])
         return lines
 
     def _build_human_review_section(self, result: Dict[str, Any]) -> List[str]:
@@ -632,7 +510,7 @@ class MarkdownReportGenerator:
             "",
             "### B. 评审流程",
             "",
-            "1. 5个专业审计组独立评审",
+            "1. 4个专业审计组独立评审",
             "2. 优先级排序和复核标记",
             "3. 冲突检测和智能裁决",
             "4. 证据真实性验证（幻觉过滤）",

@@ -8,9 +8,16 @@ from typing import Any, Dict, List, Optional
 
 import re
 import datetime
+from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 import psycopg2
 from psycopg2.extras import RealDictCursor
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parents[3] / ".env", override=False)
+except ImportError:  # pragma: no cover - dotenv is part of the app runtime
+    pass
 
 # 添加项目根目录到Python路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -414,7 +421,6 @@ async def audit_integrated(
                     "suggestion": "建议开启「审计细则」以运行完整逻辑规则检查。",
                 }
             ]
-            response_body = {"agent_code": "LOG", "audit_results": audit_results}
             final_score = score_item
             audit_level = "Critical" if final_score < 60 else ("Warning" if final_score < 80 else "Pass")
             if any(item["level"] == "Critical" for item in audit_results):
@@ -422,6 +428,14 @@ async def audit_integrated(
             elif audit_level != "Critical" and any(item["level"] == "Warning" for item in audit_results):
                 audit_level = "Warning"
                 final_score = min(final_score, 79)
+            response_body = {
+                "agent_code": "LOG",
+                "score": final_score,
+                "audit_level": audit_level,
+                "comment": desc,
+                "suggestion": "建议开启审计细则以运行完整逻辑规则检查。",
+                "audit_results": audit_results,
+            }
             latency = int((time.time() - start) * 1000)
             save_audit_result(
                 task_id=str(uuid.uuid4()),
@@ -695,12 +709,6 @@ async def audit_integrated(
             }
             audit_results.append(audit_item)
 
-        # 7. 准备响应体（符合新格式）
-        response_body = {
-            "agent_code": "LOG",
-            "audit_results": audit_results
-        }
-
         # 计算综合分数并存入 agent_audits
         final_score = int((total_score / total_full_score) * 100) if total_full_score > 0 else 100
 
@@ -715,6 +723,22 @@ async def audit_integrated(
         elif audit_level != "Critical" and any(item["level"] == "Warning" for item in audit_results):
             audit_level = "Warning"
             final_score = min(final_score, 79) # 有Warning项，最高不超过中等/良好分界线
+
+        # 统一给调度器和反思服务提供顶层评分，同时保留规则明细。
+        response_body = {
+            "agent_code": "LOG",
+            "score": final_score,
+            "audit_level": audit_level,
+            "comment": (
+                f"完成逻辑审计，发现 {sum(1 for item in audit_results if item.get('level') != 'Pass')} 个需要关注的规则项。"
+                if audit_results else "逻辑审计未生成规则项。"
+            ),
+            "suggestion": "；".join(
+                item.get("suggestion", "") for item in audit_results
+                if item.get("suggestion") and item.get("level") != "Pass"
+            )[:2000],
+            "audit_results": audit_results,
+        }
 
         latency = int((time.time() - start) * 1000)
 

@@ -2,9 +2,9 @@
 
 ## 项目简介
 
-本项目基于大语言模型（LLM）与多智能体（Multi-Agent）架构，对学术论文进行自动化评审。典型路径为：将 PDF 转为 Markdown（或直接提交 Markdown），由**调度中心**完成入库与向量化，**四个专业审计 Agent** 并行审查，再由**反思评估服务**做冲突处理、证据校验、综合打分与报告生成。底层模型统一采用 **DeepSeek** 兼容接口；论文切片与向量使用 **PostgreSQL（pgvector）** 持久化。
+本项目基于大语言模型（LLM）与多智能体（Multi-Agent）架构，对学术论文进行辅助评阅。正式用户流程从前端上传 PDF 开始，由 PDF 服务解析为 Markdown，再由**调度中心**完成任务编排与向量化，**四个专业审计 Agent** 并行审查，最后由**反思评估服务**完成冲突处理、证据校验、综合打分与报告生成。生产界面不提供跳过 PDF 或加载测试 Markdown 的入口。底层模型采用 **DeepSeek** 兼容接口；论文切片与向量使用 **PostgreSQL（pgvector）** 持久化。
 
-更细的密钥说明见根目录 `ENV_API_KEYS.md`。
+密钥配置请参考 `app/.env.example`；真实 `.env` 不应提交或放入交付包。
 
 ## 系统架构
 
@@ -22,12 +22,12 @@
 | PDF 上传 | `pdf_api` | 接收并保存上传文件 | 5000 |
 | PDF→MD | `pdf_to_md` | 将 PDF 转为 Markdown | 8002 |
 
-可选组件：`paper_review_api` 提供本地 Mock，便于无真 Agent 时联调；`audit_code` 为代码片段审计实验模块，默认不接入主线四 Agent。
+`audit_code` 为代码片段审计实验模块，默认不接入主线四 Agent。
 
 ## 端到端工作流程
 
 1. **文稿进入系统**
-   用户在前端上传 PDF：经 `pdf_api` 落盘，再经 `pdf_to_md` 得到 Markdown；也可使用前端「加载测试 Markdown」跳过 PDF 环节。
+   用户在前端上传 PDF：经 `pdf_api` 落盘，再经 `pdf_to_md` 得到 Markdown，随后进入多智能体评审链路。
 
 2. **提交评阅任务**
    前端向调度器 `POST /api/v1/audit` 提交标题与全文 `content`（及可选 `config`：如是否开启审计细则、导师对话等）。

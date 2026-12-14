@@ -127,6 +127,26 @@ class ConflictResolver:
             },
         }
 
+    def _load_conflict_patterns(self) -> Dict[str, Dict[str, Any]]:
+        """Return correctly encoded, conservative contradiction keyword families."""
+        return {
+            "efficiency": {
+                "keywords": [
+                    "高效", "性能好", "快速", "优化", "效率高",
+                    "低效", "性能差", "缓慢", "耗时", "效率低",
+                ],
+                "pattern": r"(高效|性能好|快速|优化|效率高|低效|性能差|缓慢|耗时|效率低)",
+            },
+            "quality": {
+                "keywords": ["质量高", "精确", "准确", "质量低", "不精确", "错误"],
+                "pattern": r"(质量高|精确|准确|质量低|不精确|错误)",
+            },
+            "completeness": {
+                "keywords": ["完整", "全面", "缺失", "不足", "缺少"],
+                "pattern": r"(完整|全面|缺失|不足|缺少)",
+            },
+        }
+
     @staticmethod
     def _coerce_score(value: Any, default: int = 70) -> int:
         try:
@@ -638,6 +658,23 @@ class ConflictResolver:
             ("精确", "不精确"),
         ]
         return (word1, word2) in opposites or (word2, word1) in opposites
+
+    def _are_opposites(self, word1: str, word2: str) -> bool:
+        opposites = {
+            frozenset(("高效", "低效")),
+            frozenset(("高效", "缓慢")),
+            frozenset(("性能好", "性能差")),
+            frozenset(("性能好", "缓慢")),
+            frozenset(("快速", "缓慢")),
+            frozenset(("效率高", "效率低")),
+            frozenset(("完整", "缺失")),
+            frozenset(("完整", "不足")),
+            frozenset(("准确", "错误")),
+            frozenset(("精确", "不精确")),
+            frozenset(("优化", "恶化")),
+            frozenset(("质量高", "质量低")),
+        }
+        return frozenset((word1, word2)) in opposites
 
     def _has_contextual_dependency(self, text1: str, text2: str) -> bool:
         contextual_triggers = [
@@ -1175,7 +1212,10 @@ final_level 约定：Critical 仅用于可能影响结论可信度的问题（�
             agent_results = request.payload.get("agent_results", [])
             paper_id = request.metadata.get("paper_id")
             paper_title = request.metadata.get("paper_title", "未知论文")
-            paper_context = ""
+            # The inline orchestrator path supplies the paper text in request
+            # metadata. Prefer it before attempting a database lookup so
+            # evidence validation reflects the actual submitted manuscript.
+            paper_context = str(request.metadata.get("paper_content") or "")
 
             # 仅在database模式下从数据库读取数据
             if self.mode == "database" and not agent_results and paper_id:

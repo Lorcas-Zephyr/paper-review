@@ -3,13 +3,22 @@ import asyncio
 import sys
 import os
 from pathlib import Path
+from urllib.parse import quote
 from typing import Optional, List, Dict, Any
+
+try:
+    from dotenv import load_dotenv
+
+    # Load shared project credentials before importing DB modules.
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+except ImportError:  # pragma: no cover
+    pass
 
 # 添加项目根目录到Python路径，确保能导入您的模块
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel, Field
 import uvicorn
 import json
@@ -475,10 +484,13 @@ async def get_report_file(paper_id: str):
             report_path = max(candidates, key=lambda p: p.stat().st_mtime)
 
     if report_path and report_path.is_file():
-        return FileResponse(
-            path=str(report_path.resolve()),
-            filename=report_path.name,
+        content = report_generator.format_download(
+            report_path.read_text(encoding="utf-8"), paper_id=paper_id
+        )
+        return Response(
+            content=content,
             media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(report_path.name)}"},
         )
     raise HTTPException(status_code=404, detail=f"未找到论文 {paper_id} 的报告文件")
 

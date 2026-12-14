@@ -195,12 +195,14 @@ def _extract_numeric_citations(content: str) -> List[str]:
     return results
 
 
+_AUTHOR_YEAR_CITATION_PATTERN = re.compile(
+    r"\(([^()]*\b[A-Za-z][A-Za-z'\-]+(?:\s+et\s+al\.)?[^()]*?,\s*\d{4}[a-z]?[^()]*)\)"
+)
+
+
 def _extract_author_year_citations(content: str) -> List[str]:
     results = []
-    pattern = re.compile(
-        r"\(([^()]*\b[A-Za-z][A-Za-z'\-]+(?:\s+et\s+al\.)?[^()]*?,\s*\d{4}[a-z]?[^()]*)\)"
-    )
-    for m in pattern.finditer(content or ""):
+    for m in _AUTHOR_YEAR_CITATION_PATTERN.finditer(content or ""):
         value = (m.group(1) or "").strip()
         if value:
             results.append(value)
@@ -680,6 +682,43 @@ def _reference_number_set_from_raw_content(s: str) -> set:
     return {m.group(1) for m in re.finditer(r"(?m)^\s*\[\s*(\d+)\s*\]", tail)}
 
 
+def _raw_reference_section(content: str) -> Tuple[str, List[str]]:
+    """Recover numbered or author-year bibliography entries from full Markdown.
+
+    Mask only the bibliography (preserving offsets/newlines) when checking body
+    citations; retain appendices after it and never invent reference numbers.
+    """
+    heading = re.search(
+        r"(?im)^[ \t]*(?P<marks>#{1,6}[ \t]*)?(?:参考文献|references?|bibliography)[ \t]*[:：]?[ \t]*$",
+        content,
+    )
+    if not heading:
+        return content, []
+    tail = content[heading.end():]
+    marks = (heading.group("marks") or "").count("#")
+    next_heading = re.search(r"(?m)^[ \t]*#{1," + str(marks or 6) + r"}[ \t]+\S", tail)
+    plain_stop = re.search(
+        r"(?im)^[ \t]*(?:(?:[A-Z]|\d+)[. \t]+)?(?:appendix|appendices|acknowledg(?:e)?ments?|附录|致\s*谢|在学期间|攻读|作者简介)\b[^\n]*$",
+        tail,
+    )
+    stops = [match.start() for match in (next_heading, plain_stop) if match]
+    block_end = heading.end() + (min(stops) if stops else len(tail))
+    block = content[heading.end():block_end]
+    paragraphs = re.split(r"\n[ \t]*\n|(?=^[ \t]*(?:\[\s*\d+\s*\]|\d+[.)])[ \t]+\S)", block, flags=re.M)
+    entries = []
+    for paragraph in paragraphs:
+        paragraph = paragraph.strip()
+        if len(paragraph) < 10:
+            continue
+        numbered = re.match(r"^(?:\[\s*\d+\s*\]|\d+[.)])[ \t]+\S", paragraph)
+        dated = re.search(r"\b(?:19|20)\d{2}[a-z]?\b", paragraph)
+        if numbered or (dated and re.search(r"[A-Za-z\u4e00-\u9fff]", paragraph)):
+            entries.append(paragraph)
+    # The offsets remain aligned with TextPageMapper even after bibliography removal.
+    masked = re.sub(r"[^\r\n]", " ", content[heading.start():block_end])
+    return content[:heading.start()] + masked + content[block_end:], entries
+
+
 class CitationChecker:
     """
     语义判定 - 引用格式语义校验
@@ -687,7 +726,7 @@ class CitationChecker:
     """
     def __init__(self, config: Dict[str, Any]):
         self.config = config
-        self.style = config.get("style", "IEEE")
+        self.style = config.get("style", "AUTO")
         self.allow_mixed_styles = bool(config.get("allow_mixed_styles", False))
         self.enforce_style = bool(config.get("enforce_style", True))
         self.style_inconsistent_severity = config.get("style_inconsistent_severity", "Warning")
@@ -754,9 +793,11 @@ class CitationChecker:
 
         # Sort or process reference texts if needed (layout analysis might be out of order?)
         # For now, assume sequential.
+        text, raw_references = _raw_reference_section(content)
+        reference_texts = list(dict.fromkeys(reference_texts + raw_references))
         ref_nums = set(_extract_reference_numbers(reference_texts))
         # layout 常未含完整参考文献块，用原始 MD 节合并编号，避免误报「正文引用无对应条目」
-        ref_nums |= _reference_number_set_from_raw_content(text)
+        ref_nums |= _reference_number_set_from_raw_content(content)
         numeric_citations = _extract_numeric_citations(text)
         author_year_citations = _extract_author_year_citations(text)
 
@@ -937,42 +978,33 @@ class CitationChecker:
             ref_lower = [r.lower() for r in reference_texts]
 
             # Re-scan to find locations
-            for m in re.finditer(r"\(([^()]*\d{4}[a-z]?[^()]*)\)", text):
+            for m in _AUTHOR_YEAR_CITATION_PATTERN.finditer(text):
                 citation_inner = m.group(1)
                 if not re.search(r"[A-Za-z]", citation_inner):
                     continue
 
-                parsed = _parse_author_year(citation_inner)
-                if not parsed:
-                    continue
-
-                author = parsed["author"]
-                year = parsed["year"]
-                matched = False
-                for line in ref_lower:
-                    if year in line and author in line:
-                        matched = True
-                        break
-
-                if not matched:
+                for citation_part in re.split(r"[;；]", citation_inner):
+                    parsed = _parse_author_year(citation_part)
+                    if not parsed:
+                        continue
+                    author = parsed["author"]
+                    year = parsed["year"]
+                    if any(year in line and author in line for line in ref_lower):
+                        continue
                     pg = mapper.get_page_num(m.start()) if mapper else "?"
-                    ref_pages = set()
-                    for e in elements:
-                        if _is_likely_reference(e):
-                            p = _element_get(e, "page_num")
-                            if p is not None:
-                                ref_pages.add(p)
+                    ref_pages = {
+                        str(_element_get(e, "page_num"))
+                        for e in elements if _is_likely_reference(e)
+                    }
                     if pg in ref_pages:
                         continue
-                    issues.append(
-                        {
-                            "issue_type": "Citation_Reference_Missing",
-                            "severity": "Info",
-                            "evidence": m.group(0),
-                            "page_num": pg,
-                            "message": "作者-年份引用未在参考文献中找到对应条目",
-                        }
-                    )
+                    issues.append({
+                        "issue_type": "Citation_Reference_Missing",
+                        "severity": "Info",
+                        "evidence": citation_part.strip(),
+                        "page_num": pg,
+                        "message": "作者-年份引用未在参考文献中找到对应条目",
+                    })
 
 
 class SemanticChecker:
